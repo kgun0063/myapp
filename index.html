@@ -1,0 +1,761 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>지휘부 · 랜덤 작전</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1210;--pn:#141d18;--ln:#2d4636;--tx:#cfe8d3;--dm:#7d9a85;--am:#f2b04a;--rd:#ff6b5b;--bl:#62b8ff;--gr:#7be08c;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}html,body{height:100%;margin:0;background:var(--bg);color:var(--tx);font:14px/1.4 "Noto Sans KR",system-ui,sans-serif}
+#app{display:flex;flex-direction:column;height:100%;max-width:760px;margin:auto}
+#hud{display:flex;flex-wrap:wrap;gap:4px 12px;padding:6px 10px;background:var(--pn);border-bottom:1px solid var(--ln);font-size:12px;color:var(--dm)}#hud b{color:var(--tx)}
+#mw{position:relative}canvas{width:100%;display:block;background:#000;touch-action:manipulation}
+#ev,#brief,#end{position:absolute;left:6px;right:6px;bottom:6px;background:rgba(10,16,13,.95);border:1px solid var(--am);padding:8px;border-radius:6px}
+#brief{top:6px;bottom:auto;border-color:var(--gr);font-size:12px}#end{top:20%;bottom:auto;text-align:center;border-color:var(--bl)}
+#ev p{margin:0 0 6px;color:var(--am)}#tb{height:3px;background:var(--am);margin-top:6px}
+button{font:inherit;color:var(--tx);background:#1d2d24;border:1px solid var(--ln);border-radius:5px;padding:6px 9px;margin:2px}button.on{background:#2f5a3e;border-color:var(--gr)}button:disabled{opacity:.4}
+.go{background:#2f5a3e;border-color:var(--gr);font-weight:700}
+#bar,#chips,#modes{display:flex;flex-wrap:wrap;padding:2px 6px}
+.chip{flex:1;min-width:92px;text-align:left;position:relative;padding:4px 6px}.chip.sel{border-color:var(--bl);background:#1b3042}.chip.dead{opacity:.3}
+.hb{height:3px;background:#333;margin-top:3px}.hb i{display:block;height:100%;background:var(--gr)}
+#log{flex:1;overflow:auto;padding:6px 10px;border-top:1px solid var(--ln);font-size:13px;min-height:90px}
+#log div{margin-bottom:3px}.f{color:var(--bl)}.h{color:var(--gr)}.r{color:var(--rd)}.i{color:var(--am)}
+</style></head><body><div id="app">
+<div id="hud"></div>
+<div id="mw"><canvas id="cv"></canvas><div id="brief"></div><div id="ev" hidden></div><div id="end" hidden></div></div>
+<div id="bar"></div><div id="chips"></div><div id="modes"></div><div id="log"></div></div>
+<script>
+const W=34,H=20,CS=40,$=i=>document.getElementById(i),cv=$('cv'),g=cv.getContext('2d');cv.width=W*CS;cv.height=H*CS;
+let seed=1;function rnd(){seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}
+const R=(a,b)=>a+rnd()*(b-a),RI=(a,b)=>Math.floor(R(a,b+.999)),P=a=>a[Math.floor(rnd()*a.length)],D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const TY={inf:{n:'보병',c:'보',hp:100,atk:9,rg:3,sp:.6,vis:4},rec:{n:'정찰',c:'정',hp:60,atk:5,rg:2.5,sp:.9,vis:6},arm:{n:'기갑',c:'기',hp:200,atk:16,rg:4,sp:.8,vis:4},snp:{n:'저격',c:'저',hp:50,atk:14,rg:6,sp:.5,vis:5},spc:{n:'특수',c:'특',hp:80,atk:11,rg:3,sp:.55,vis:4.5},aa:{n:'대공',c:'공',hp:60,atk:3,rg:5,sp:0,vis:5}};
+const NATO=['알파','브라보','찰리','델타','에코','폭스트롯','골프'],PN=['폐공장','교차로','학교','발전소','병원','시장','철도역','관측소','물류창고','선착장'],INS={ground:'지상',heli:'헬기',para:'강하'},STY={agg:'공세형',def:'방어형',dec:'기만형'};
+let m,U,E,PT,G,AI,ev,sel=0,sup=null,speak=true,hy,by,ex,vg,last=0,actx;
+const cost=(t,x,y)=>{const k=m[y][x];if(k==3)return 99;if(t=='arm'){if(k==1)return 3;if(k==2)return 2.5;if(k==4)return .6;if(k==5)return 2.4}return[1,1.7,1.4,99,.6,1.5][k]};
+let CV=[];const cov=o=>{const k=[1,.65,.6,1,1,.7][m[Math.round(o.y)][Math.round(o.x)]];return CV.some(c=>Math.hypot(c.x-o.x,c.y-o.y)<.6)?Math.min(k,.55):k};
+function blob(cx,cy,r,v){for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(Math.hypot(x-cx,y-cy)<=r*R(.6,1.2))m[y][x]=v}
+function ok(x,y){return x>=0&&y>=0&&x<W&&y<H&&m[y][x]!=3}
+function clearA(x,y,r){for(let j=-r;j<=r;j++)for(let i=-r;i<=r;i++)if(ok(x+i,y+j)||(x+i>=0&&y+j>=0&&x+i<W&&y+j<H))if(m[y+j]&&m[y+j][x+i]!==undefined&&m[y+j][x+i]!=4)m[y+j][x+i]=0}
+function genMap(){m=[...Array(H)].map(()=>Array(W).fill(0));for(let i=RI(11,18);i--;)blob(RI(0,W-1),RI(0,H-1),RI(2,4),1);for(let i=RI(4,6);i--;)blob(RI(3,W-4),RI(2,H-3),RI(2,3),5);for(let i=RI(5,8);i--;)blob(RI(6,W-5),RI(2,H-3),RI(1,3),2);
+let rx=RI(14,19);for(let y=0;y<H;y++){rx=Math.max(12,Math.min(21,rx+RI(-1,1)));m[y][rx]=3;if(rnd()<.4)m[y][rx+1]=3}
+let ry=RI(3,H-4);for(let x=0;x<W;x++){m[ry][x]=4;if(rnd()<.3)ry=Math.max(1,Math.min(H-2,ry+RI(-1,1)))}
+hy=RI(3,H-4);by=RI(3,H-4);clearA(0,hy,1);clearA(W-2,by,1);m[hy][0]=0;
+const nm=[...PN].sort(()=>rnd()-.5);PT=[0,1,2].map(i=>{const x=[8,16,25][i]+RI(-1,1),y=RI(1,H-2);clearA(x,y,1);m[y][x]=2;return{n:nm[i],x,y,own:0,pr:0}});
+PT.push({n:'적 사령부',x:W-2,y:by,own:0,pr:0,base:1});m[by][W-2]=2;PT.forEach(p=>{const w=RI(2,3),h=RI(2,3),x0=p.x-RI(0,w-1),y0=p.y-RI(0,h-1);for(let y=y0;y<y0+h;y++)for(let x=x0;x<x0+w;x++)if(x>1&&y>=0&&x<W&&y<H&&[0,1,5].includes(m[y][x]))m[y][x]=2});for(let k=0;k<2;k++)for(let y=1;y<H-1;y++)for(let x=2;x<W-1;x++)if(m[y][x]!=2&&m[y][x]!=3&&m[y][x]!=4&&[[1,0],[-1,0],[0,1],[0,-1]].filter(([a,b])=>m[y+b][x+a]==2).length>=3)m[y][x]=2}
+function pass(t,x,y){x=Math.round(x);y=Math.round(y);for(let k=0;k<30;k++){const a=x+RI(-k/5,k/5)|0,b=y+RI(-k/5,k/5)|0;if(a>=0&&b>=0&&a<W&&b<H&&cost(t,a,b)<99)return[a,b]}return[x,y]}
+function spawnE(t,x,y,hunt){[x,y]=pass(t,x,y);const e={t,x,y,hx:x,hy:y,dx:x,dy:y,hp:TY[t].hp*R(.8,1.25),mhp:TY[t].hp,st:'guard',alert:0,seen:-99,lx:x,ly:y,pat:rnd()<.4,pt:0};if(hunt){e.st='hunt';e.alert=30;e.dx=hunt.x;e.dy=hunt.y}E.push(e);return e}
+function init(){seed=(Date.now()^(Math.random()*4e9))>>>0;const code=seed.toString(36).toUpperCase().slice(-5);
+G={t:0,run:0,pause:0,sp:1,hq:100,civ:0,loss:0,air:RI(1,3),dr:RI(1,3),ne:R(20,32),st:[],dro:null,wx:P(['맑음','맑음','안개','야간','비']),jam:0,over:0,code,lr:0,hw:0,ns:R(40,90),sres:0};G.vm={맑음:1,안개:.6,야간:.7,비:.85}[G.wx];
+genMap();E=[];U=[];sel=0;sup=null;ev=null;
+PT.slice(0,3).forEach(p=>{for(let i=RI(1,3);i--;)spawnE(P(['inf','inf','snp','arm']),p.x+R(-1,1),p.y+R(-1,1))});
+const b=PT[3];for(let i=RI(3,5);i--;)spawnE(P(['inf','inf','arm','snp']),b.x+R(-1.5,1),b.y+R(-2,2));spawnE('aa',b.x-1,b.y+RI(-2,2));
+for(let i=RI(2,4);i--;)spawnE('aa',R(10,29),R(1,H-2));for(let i=RI(5,8);i--;)spawnE(P(['inf','inf','rec','snp']),R(6,29),R(1,H-2));
+AI={style:P(['agg','def','dec']),res:RI(2,5),nt:R(15,30),tick:0};
+const tys=['rec',...[...Array(RI(3,5))].map(()=>P(['inf','inf','arm','snp','spc','rec']))],cs=[...NATO].sort(()=>rnd()-.5);
+U=tys.map((t,i)=>{const ins=t=='arm'?'ground':P(['ground','ground','heli','para']);return{cs:cs[i],t,ins,x:.5+rnd(),y:Math.max(0,Math.min(H-1,hy+i-2)),hp:TY[t].hp,mhp:TY[t].hp,mode:'',path:[],am:100,inb:ins!='ground',eta:R(20,45),lz:null,stun:0,roe:0,ld:-99,w:0}});
+U.forEach(u=>{if(!u.inb)[u.x,u.y]=pass(u.t,u.x,u.y)});
+ex=[...Array(H)].map(()=>Array(W).fill(0));vg=[...Array(H)].map(()=>Array(W).fill(0));
+$('log').innerHTML='';$('end').hidden=true;$('ev').hidden=true;buildUI();
+const n=E.filter(e=>e.t!='aa').length,guess=rnd()<.65?AI.style:P(Object.keys(STY));
+$('brief').hidden=false;$('brief').innerHTML=`<b>작전 ${code}</b> · 기상 ${G.wx} · 적 추정 ${Math.max(3,n-RI(1,3))}~${n+RI(1,3)}개 분대 · 대공 위협 가능 · 적 지휘관 성향(추정 신뢰도 낮음): ${STY[guess]}<br>항공지원 ${G.air} · 드론 ${G.dr}. 파란 칩을 눌러 부대를 고르고 지도를 눌러 침투/집결 지점을 지정하세요(헬기·강하 부대는 착륙지점). 2개 이상 거점을 확보해야 적 사령부 진입이 가능합니다.<br><button class="go" id="go">작전 개시</button>`;
+$('go').onclick=()=>{G.run=1;$('brief').hidden=true;hq(`지휘부, 작전 ${code} 개시. 전 부대 이동하라.`);U.forEach(u=>{if(u.inb&&!u.lz)u.lz=pass(u.t,3+RI(0,2),hy)})};
+hq(`작전 ${code} 브리핑. 기상 ${G.wx}. 침투 계획을 수립하라.`)}
+function buildUI(){$('chips').innerHTML='';U.forEach((u,i)=>{const b=document.createElement('button');b.className='chip';b.onclick=()=>{sel=i;sup=null;ui()};b.innerHTML='<span></span><div class="hb"><i></i></div>';$('chips').appendChild(b);u.el=b});
+$('bar').innerHTML='<button id="bp">정지</button><button id="bs">×1</button><button id="bv">음성</button><button id="ba">항공지원</button><button id="bd">드론</button>';
+$('bp').onclick=()=>{G.pause=!G.pause;ui()};$('bs').onclick=()=>{G.sp=G.sp==1?2:G.sp==2?4:1;ui()};$('bv').onclick=()=>{speak=!speak;if(!speak&&speechSynthesis)speechSynthesis.cancel();ui()};
+$('ba').onclick=()=>{sup=sup=='air'?null:'air';ui()};$('bd').onclick=()=>{sup=sup=='dr'?null:'dr';ui()};
+$('modes').innerHTML='';[['assault','돌파'],['stealth','은밀'],['hold','방어']].forEach(([k,l])=>{const b=document.createElement('button');b.textContent=l;b.dataset.k=k;b.onclick=()=>{const u=U[sel];if(u.hp>0){u.mode=u.mode==k?'':k;ui()}};$('modes').appendChild(b)})}
+function ui(){$('bp').textContent=G.pause?'재개':'정지';$('bs').textContent='×'+G.sp;$('bv').textContent=speak?'음성 ON':'음성 OFF';$('ba').textContent='항공지원 '+G.air;$('ba').className=sup=='air'?'on':'';$('bd').textContent='드론 '+G.dr;$('bd').className=sup=='dr'?'on':'';
+U.forEach((u,i)=>{u.el.className='chip'+(i==sel?' sel':'')+(u.hp<=0?' dead':'');u.el.firstChild.innerHTML=`${u.cs} ${TY[u.t].c} ${INS[u.ins].slice(0,2)}${u.inb?'·투입중':''}<br><small>${u.hp<=0?'전사':{assault:'돌파',stealth:'은밀',hold:'방어','':'일반'}[u.mode]+' 탄'+Math.max(0,u.am|0)}</small>`;u.el.lastChild.firstChild.style.width=Math.max(0,u.hp/u.mhp*100)+'%'});
+[...$('modes').children].forEach(b=>b.className=U[sel].mode==b.dataset.k?'on':'');
+const t=G.t|0;$('hud').innerHTML=`<span>시간 <b>${(t/60|0)}:${String(t%60).padStart(2,'0')}</b>/25:00</span><span>${G.code} ${G.wx}</span><span>지휘부 <b>${G.hq|0}%</b></span><span>거점 <b>${PT.filter(p=>p.own).length}</b>/4</span><span>민간피해 <b>${G.civ}</b>/3</span><span>손실 <b>${G.loss}</b></span>`}
+function tts(t){if(!speak||!window.speechSynthesis)return;try{if(speechSynthesis.pending)speechSynthesis.cancel();const s=new SpeechSynthesisUtterance(t);s.lang='ko-KR';s.rate=1.2;s.pitch=.85;speechSynthesis.speak(s)}catch(e){}}
+function beep(){try{actx=actx||new AudioContext();const o=actx.createOscillator(),v=actx.createGain();o.frequency.value=900;v.gain.value=.03;o.connect(v);v.connect(actx.destination);o.start();o.stop(actx.currentTime+.07)}catch(e){}}
+function say(f,msg,c='f'){if(G&&G.jam>0&&rnd()<.4)msg=msg.slice(0,Math.ceil(msg.length/2))+' …치직… (잡음)';const d=document.createElement('div');d.className=c;d.textContent=(f?f+': ':'')+msg;const l=$('log');l.appendChild(d);while(l.children.length>60)l.removeChild(l.firstChild);l.scrollTop=1e9;beep();tts((f?f+', ':'')+msg)}
+const hq=m_=>say('지휘부',m_,'h');
+function loc(o){let b=null,bd=3.5;PT.forEach(p=>{const d=D(o,p);if(d<bd){bd=d;b=p}});return b?b.n+' 근처':String.fromCharCode(65+Math.round(o.x))+(Math.round(o.y)+1)+' 구역'}
+function path(t,sx,sy,tx,ty){const N=W*H,d=new Float32Array(N).fill(1e9),pv=new Int16Array(N).fill(-1),dn=new Uint8Array(N);d[sy*W+sx]=0;
+for(;;){let b=-1,bd=1e9;for(let i=0;i<N;i++)if(!dn[i]&&d[i]<bd){bd=d[i];b=i}if(b<0)break;dn[b]=1;if(b==ty*W+tx)break;const x=b%W,y=b/W|0;
+for(const[a,c]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+a,ny=y+c;if(nx<0||ny<0||nx>=W||ny>=H)continue;const k=cost(t,nx,ny);if(k>=99)continue;const n=ny*W+nx;if(d[n]>bd+k){d[n]=bd+k;pv[n]=b}}}
+if(sx==tx&&sy==ty)return[];if(pv[ty*W+tx]<0)return null;const p=[];let c=ty*W+tx;while(c!=sy*W+sx){p.push([c%W,c/W|0]);c=pv[c]}return p.reverse()}
+function order(u,tx,ty){if(u.inb){const q=pass(u.t,tx,ty);u.lz=q;say(u.cs,`착륙 지점 ${loc({x:q[0],y:q[1]})} 확인.`);return}const p=path(u.t,Math.round(u.x),Math.round(u.y),tx,ty);if(!p){say(u.cs,'해당 위치로 이동 불가. 경로 없음.','r');return}u.path=p;u.dest=[tx,ty]}
+function land(u){let[x,y]=u.lz||pass(u.t,3,hy);if(u.ins=='para'){[x,y]=pass(u.t,x+RI(-2,2),y+RI(-2,2))}u.x=x;u.y=y;u.inb=false;
+let hit=0;E.forEach(e=>{if(e.t=='aa'&&e.hp>0&&D(e,u)<5.5&&rnd()<.5)hit=1});
+if(hit){u.hp-=u.mhp*R(.25,.45);say(u.cs,'착륙 중 대공 사격 받았다! 피해 발생!','r')}else say(u.cs,`${u.ins=='heli'?'헬기 착륙':'강하'} 완료. ${loc(u)} 확보. 이동 가능.`);
+if(u.dest&&u.path)order(u,u.dest[0],u.dest[1])}
+function boom(s){say('',`항공 폭격 착탄! ${loc(s)}`,'i');let fk=0;E.forEach(e=>{if(e.hp>0&&D(e,s)<1.7){e.hp-=130;e.alert=15}});U.forEach(u=>{if(u.hp>0&&!u.inb&&D(u,s)<1.7){u.hp-=130;fk=1;}});if(fk)hq('오폭 보고! 아군 피해 발생!');
+PT.forEach(p=>{if(m[p.y][p.x]==2&&D(p,s)<1.2&&rnd()<.3){G.civ++;say('지휘부','민간 시설 피해 보고.','r')}})}
+function alertE(e,u){e.alert=15;e.st='hunt';e.dx=u.x;e.dy=u.y;E.forEach(o=>{if(o.hp>0&&o.alert<=0&&D(o,e)<5.5&&rnd()<.6){o.alert=12;o.st='hunt';o.dx=u.x;o.dy=u.y}});
+if(G.t-u.ld>12){u.ld=G.t;say(u.cs,P(['적에게 발각된 것 같다!','적 움직임 포착, 우리가 노출됐다.','적이 이쪽으로 이동 중!']),'r')}}
+function near(L,o,rg){let b=null,bd=rg;L.forEach(x=>{if(x.hp>0&&!x.inb){const d=D(x,o);if(d<=bd){bd=d;b=x}}});return b}
+function stepE(e,dt){const dx=e.dx-e.x,dy=e.dy-e.y,d=Math.hypot(dx,dy),sp=TY[e.t].sp;if(d<.1||!sp)return;const s=Math.min(d,sp*.75*dt);
+for(const[a,b]of[[dx/d,dy/d],[Math.sign(dx),0],[0,Math.sign(dy)]]){const nx=e.x+a*s,ny=e.y+b*s,i=Math.round(nx),j=Math.round(ny);if(i>=0&&j>=0&&i<W&&j<H&&cost(e.t,i,j)<99){e.x=nx;e.y=ny;return}}}
+function upd(dt){G.t+=dt;G.jam=Math.max(0,G.jam-dt);const F=U.filter(u=>u.hp>0&&!u.inb);
+G.st.forEach(s=>{s.t-=dt;if(s.t<=0&&!s.d){s.d=1;boom(s)}});G.st=G.st.filter(s=>s.t>-1.2);if(G.dro){G.dro.t-=dt;if(G.dro.t<=0)G.dro=null}
+U.forEach(u=>{if(u.hp<=0)return;if(u.inb){if(G.run)u.eta-=dt;if(u.eta<=0)land(u);return}u.stun=Math.max(0,u.stun-dt);u.roe=Math.max(0,u.roe-dt);
+if(u.path.length&&u.stun<=0&&(!(u.fight&&u.mode!='assault')||u.mv)){const[tx,ty]=u.path[0],k=cost(u.t,tx,ty),sp=TY[u.t].sp/k*(u.mode=='stealth'?.6:u.mode=='assault'?1.15:1)*dt,dx=tx-u.x,dy=ty-u.y,dd=Math.hypot(dx,dy);
+if(dd<=sp){u.x=tx;u.y=ty;u.path.shift();if(!u.path.length)say(u.cs,P(['지정 위치 도착. 다음 지시 바람.','목표 지점 도달, 대기 중.','이동 완료. 주변 이상 없음.']))}else{u.x+=dx/dd*sp;u.y+=dy/dd*sp}}
+const e=near(E,u,TY[u.t].rg),d=e?D(e,u):9,sn=e&&e.alert<=0&&u.mode=='stealth';u.fight=false;
+if(e&&!(sn&&d>2)){u.fight=true;const dm=TY[u.t].atk*dt*R(.7,1.3)*(u.mode=='assault'?1.2:1)*cov(e)*(u.am>0?1:.3)*(u.roe>0?.6:1)*(sn?4:1)*(u.pw||1)*(G.fd||1);e.hp-=dm;u.am-=1.5*dt;if(e.alert<=0||e.st!='hunt')alertE(e,u);e.alert=Math.max(e.alert,10);
+if(e.hp<=0)say(u.cs,P(['적 분대 제압!','목표 격파, 적 전력 무력화.','적 사살 확인.']))}
+if(!u.w&&u.hp<u.mhp*.4&&u.hp>0){u.w=1;say(u.cs,'부상자 다수, 전투력 저하! 지원 필요!','r')}});
+E.forEach(e=>{if(e.hp<=0)return;const ty=TY[e.t];const u=near(F,e,ty.rg);
+if(u&&(e.alert>0||D(e,u)<2.2)){const dm=ty.atk*dt*R(.7,1.3)*cov(u)*(u.mode=='assault'?1.15:u.mode=='hold'?.8:1)*(G.ed||1);u.hp-=dm;e.alert=Math.max(e.alert,8);
+if(u.hp<=0){G.loss++;say('',`${u.cs} 교신 두절. 전멸 추정.`,'r')}}
+if(!u&&ty.sp){if(e.t!='aa')F.forEach(f=>{const r=3.4*(G.sdm||1)*(f.mode=='stealth'?.5:f.mode=='assault'?1.4:f.mode=='hold'?.8:1)*({1:.7,2:.8,5:.85}[m[Math.round(f.y)][Math.round(f.x)]]||1)*Math.min(1,G.vm+.2);if(e.alert<=0&&D(e,f)<r)alertE(e,f)});
+const nf=near(F,e,7);if(e.st=='hunt'&&nf){e.dx=nf.x;e.dy=nf.y}else e.alert=Math.max(0,e.alert-dt);
+if(e.st=='hunt'&&e.alert<=0){e.st='guard';e.dx=e.hx;e.dy=e.hy}
+if(e.st=='guard'&&e.pat&&(e.pt-=dt)<=0){e.pt=R(6,12);[e.dx,e.dy]=pass(e.t,e.hx+R(-3,3),e.hy+R(-3,3))}stepE(e,dt)}
+if(D(e,{x:0,y:hy})<3&&e.t!='aa'){G.hq-=2*dt;if(G.t-G.hw>20){G.hw=G.t;hq('지휘부가 공격받고 있다! 병력 회군 요청!');G.hw=G.t}}});
+// 적 지휘관 AI
+AI.tick-=dt;if(AI.tick<=0){AI.tick=4;const th=PT.slice(0,3).map(p=>({p,n:F.filter(u=>D(u,p)<4).length})).sort((a,b)=>b.n-a.n)[0];const live=E.filter(e=>e.hp>0&&e.t!='aa'),bs=PT[3];
+AI.nt-=4;if(AI.nt<=0&&AI.res>0&&G.run){AI.nt=R(22,45);const tgt=AI.style=='def'&&th.n?th.p:(near(F,bs,99)||PT[0]);
+if(AI.style=='dec'&&rnd()<.6){const ex_=spawnE(P(['inf','rec','spc'.replace('spc','inf')]),bs.x-2,bs.y);ex_.dx=2;ex_.dy=hy;ex_.alert=60;ex_.st='hunt'}else spawnE(P(['inf','arm','inf']),bs.x-1,bs.y,tgt);AI.res--}
+if(th&&th.n&&(AI.style=='def'||rnd()<.3)){let c=0;live.forEach(e=>{if(c<2&&e.st=='guard'&&D(e,th.p)>3&&D(e,th.p)<12){e.st='hunt';e.alert=20;e.dx=th.p.x;e.dy=th.p.y;c++}})}
+PT.slice(0,3).forEach(p=>{if(p.own&&!F.some(u=>D(u,p)<4)&&rnd()<.12&&AI.res>0){spawnE('inf',bs.x-1,bs.y,p);AI.res--;}})}
+// 거점
+const owned=PT.filter(p=>!p.base&&p.own).length;
+PT.forEach(p=>{const fr=F.some(u=>D(u,p)<1.6),en=E.some(e=>e.hp>0&&e.t!='aa'&&D(e,p)<2.6);
+if(p.own){if(en&&!fr){p.pr-=dt/8;if(p.pr<=0){p.own=0;p.pr=0;hq(`${p.n} 상실! 적이 재점령했다.`)}}else p.pr=Math.min(1,p.pr+dt/20)}
+else if(fr&&!en){if(p.base&&owned<2){if(G.t-G.lr>10){G.lr=G.t;hq('본진 진입 전 거점 2곳 이상 확보가 필요하다.')}}else{if(p.pr==0)say(P(F).cs,`${p.n} 점령 개시.`);p.pr+=dt/(p.base?10:6);if(p.pr>=1){p.pr=1;p.own=1;if(p.base)finish(1,'적 사령부를 점령했습니다.');else hq(`${p.n} 점령 확인. 잘했다.`)}}}
+else if(!fr&&p.pr>0)p.pr=Math.max(0,p.pr-dt/20)});
+// 시야
+vg.forEach(r=>r.fill(0));const sees=[...F.map(u=>[u.x,u.y,TY[u.t].vis*G.vm*(u.mode=='stealth'?.9:1)*(m[Math.round(u.y)][Math.round(u.x)]==5?1.3:1)])];if(G.dro)sees.push([G.dro.x,G.dro.y,6]);
+sees.forEach(([x,y,r])=>{for(let j=0;j<H;j++)for(let i=0;i<W;i++)if(Math.hypot(i-x,j-y)<=r){vg[j][i]=1;ex[j][i]=1}});
+E.forEach(e=>{if(e.hp>0&&vg[Math.round(e.y)][Math.round(e.x)]){e.seen=G.t;e.lx=e.x;e.ly=e.y;if(!e.rep&&G.t-G.lr>2.5){e.rep=1;G.lr=G.t;const s=F.sort((a,b)=>D(a,e)-D(b,e))[0];say(s?s.cs:'',`${TY[e.t].n}${e.t=='aa'?' 진지':' 분대'} 식별, ${loc(e)}.`,'i')}}});
+// 이벤트
+G.ne-=dt;if(G.ne<=0&&!ev&&G.run){G.ne=R(14,28);mkEvent(F)}if(ev){ev.t-=dt;if(ev.t<=0)pick(ev.def,1)}
+if(!F.length&&!U.some(u=>u.hp>0&&u.inb))finish(0,'전 병력이 소실되었습니다.');else if(G.hq<=0)finish(0,'지휘부가 함락되었습니다.');else if(G.civ>=3)finish(0,'민간인 피해 과다로 작전이 중단되었습니다.');else if(G.t>1500)finish(0,'작전 시간이 초과되었습니다.');ui()}
+function finish(w,r){if(G.over)return;G.over=1;const e=$('end');e.hidden=false;e.innerHTML=`<h3 style="margin:0 0 6px;color:${w?'var(--gr)':'var(--rd)'}">${w?'작전 성공':'작전 실패'}</h3>${r}<br>소요 ${G.t|0}초 · 아군 손실 ${G.loss} · 민간 피해 ${G.civ}<br><button class="go" onclick="init()">새 작전 (매번 다른 상황)</button>`;hq(w?'작전 성공. 수고했다.':'작전 실패. 전 부대 철수하라.')}
+function mkEvent(F){if(!F.length)return;const u=P(F),pool=[];const en=near(E,u,7);
+if(en)pool.push(()=>({x:`${u.cs}: 접촉! ${loc(en)} 방향 적 ${TY[en.t].n}. 지시 바람!`,o:[['항공지원',()=>evSup(en,u)],['돌파',()=>{u.mode='assault';if(rnd()<.55){en.hp-=45;say(u.cs,'돌파 성공, 적 와해!')}else{u.hp-=30;say(u.cs,'돌파 중 피해 발생!','r')}}],['후퇴·은닉',()=>{u.mode='stealth';order(u,Math.max(0,Math.round(u.x)-3),Math.round(u.y));say(u.cs,'후퇴한다. 엄폐 위치로 이동.')}]],d:2}));
+if(u.hp<u.mhp*.6)pool.push(()=>({x:`${u.cs}: 부상자 다수 발생. 후송이 필요하다.`,o:[['의무후송',()=>{u.hp=Math.min(u.mhp,u.hp+u.mhp*.3);u.stun=10;say(u.cs,'후송 중, 10초간 정지.')}],['계속 진격',()=>{if(rnd()<.4){u.hp-=15;say(u.cs,'무리한 진격으로 추가 피해!','r')}else say(u.cs,'계속 진격한다.')}]],d:1}));
+if(en&&m[Math.round(en.y)][Math.round(en.x)]==2)pool.push(()=>({x:`${u.cs}: 건물 내 민간인 다수 확인, 적이 그 안에서 사격 중. 교전수칙?`,o:[['사격 통제',()=>{u.roe=15;say(u.cs,'사격 통제, 신중히 접근한다.')}],['제압 허가',()=>{en.hp-=60;if(rnd()<.6){G.civ++;say(u.cs,'민간인 피해 발생!','r')}else say(u.cs,'적 제압, 민간 피해 없음.')}]],d:0}));
+if(u.am<40)pool.push(()=>({x:`${u.cs}: 탄약 부족, 보급 요청.`,o:[['보급 투하',()=>{hq('보급 투하 12초 후.');setTimeout(()=>{if(u.hp>0){if(rnd()<.8){u.am=100;say(u.cs,'보급품 수령.')}else say(u.cs,'투하물이 적 지역에 낙하!','r')}},12000/G.sp)}],['절약 사격',()=>{u.roe=30;u.am+=15;say(u.cs,'절약 사격으로 전환.')}]],d:1}));
+const p=P(PT.slice(0,3).filter(q=>!q.own));if(p)pool.push(()=>{const tr=rnd()<.7;return{x:`현지 정보원 제보: ${p.n}에 적 증원이 집결 중이라 한다. ${tr?'':'(미확인)'}`,o:[['드론 투입',()=>{if(G.dr<=0)return hq('드론 없음.');G.dr--;G.dro={x:p.x,y:p.y,t:25};hq(tr?'드론 확인: 증원 집결 사실로 보인다.':'드론 확인: 허위 제보였다.');if(tr)for(let i=0;i<2;i++)spawnE('inf',p.x+R(-2,2),p.y+R(-2,2))}],['무시',()=>{if(tr)for(let i=0;i<2;i++)spawnE('inf',p.x+R(-2,2),p.y+R(-2,2))}]],d:1}});
+pool.push(()=>({x:'경보: 적 헬기 접근 중. 대응 지시 바람.',o:[['전원 은닉',()=>{U.forEach(f=>{if(f.hp>0&&!f.inb)f.mode='stealth'});if(rnd()<.75)hq('적 헬기가 상공을 통과했다.');else{u.hp-=25;hq('일부 발각, 피해 발생.')}}],['맞대응',()=>{U.forEach(f=>{if(f.hp>0&&!f.inb)f.mode='assault'});if(rnd()<.5)hq('적 헬기 격퇴.');else{F.slice(0,2).forEach(f=>f.hp-=40);hq('적 헬기 공격, 피해 발생!')}}]],d:0}));
+if(rnd()<.3)pool.push(()=>{G.jam=20;return null});
+const mk=P(pool)();if(!mk){say('','[통신 방해 감지 — 20초간 교신 불량]','r');return}
+ev={t:18,def:mk.d,o:mk.o};const el=$('ev');el.hidden=false;el.innerHTML=`<p>${mk.x}</p>`;mk.o.forEach((o,i)=>{const b=document.createElement('button');b.textContent=o[0];b.onclick=()=>pick(i);el.appendChild(b)});const bar=document.createElement('div');bar.id='tb';el.appendChild(bar);tts(mk.x);const l=document.createElement('div');l.className='f';l.textContent=mk.x;$('log').appendChild(l);$('log').scrollTop=1e9}
+function pick(i,auto){if(!ev)return;const o=ev.o[i];ev=null;$('ev').hidden=true;if(auto)say('','응답 없음, 현장 판단으로 처리.','i');o[1]()}
+cv.addEventListener('click',e=>{if(G.over)return;const r=cv.getBoundingClientRect(),pw=toW((e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height),x=pw[0],y=pw[1],t={x,y};if(G.dv&&G.dro){G.dro.tx=Math.max(0,Math.min(W-1,x));G.dro.ty=Math.max(0,Math.min(H-1,y));return}
+const hit=U.findIndex(u=>u.hp>0&&!u.inb&&D(u,t)<.8);if(hit>=0&&!sup){sel=hit;ui();return}
+if(sup){useSup(sup,x,y);return}
+const u=U[sel];if(u.hp>0)cmd(u,Math.max(0,Math.min(W-1,Math.round(x))),Math.max(0,Math.min(H-1,Math.round(y))))});
+function draw(){const C=['#1f2e22','#12331e','#4a504d','#143452','#5a5239'];g.clearRect(0,0,cv.width,cv.height);g.font='bold 18px sans-serif';g.textAlign='center';g.textBaseline='middle';
+for(let y=0;y<H;y++)for(let x=0;x<W;x++){g.fillStyle=C[m[y][x]];g.fillRect(x*CS,y*CS,CS,CS);if(!vg[y][x]){g.fillStyle=ex[y][x]?'rgba(0,0,0,.4)':'rgba(0,0,0,.72)';g.fillRect(x*CS,y*CS,CS,CS)}if(m[y][x]==2){g.fillStyle='rgba(180,180,170,.35)';g.fillRect(x*CS+8,y*CS+8,CS-16,CS-16)}}
+g.strokeStyle='rgba(120,200,140,.1)';for(let x=0;x<=W;x++){g.beginPath();g.moveTo(x*CS,0);g.lineTo(x*CS,H*CS);g.stroke()}for(let y=0;y<=H;y++){g.beginPath();g.moveTo(0,y*CS);g.lineTo(W*CS,y*CS);g.stroke()}
+g.fillStyle='#4a8a5a';g.fillRect(0,hy*CS+4,CS*.5,CS-8);
+PT.forEach(p=>{const X=(p.x+.5)*CS,Y=(p.y+.5)*CS;g.fillStyle=p.own?'#62b8ff':p.base?'#ff6b5b':'#d9c86a';g.fillText(p.base?'★':'⚑',X,Y);if(p.pr>0&&p.pr<1){g.strokeStyle='#fff';g.beginPath();g.arc(X,Y,CS*.45,-1.57,-1.57+6.28*p.pr);g.stroke()}g.font='11px sans-serif';g.fillStyle='#e6e6c8';g.fillText(p.n,X,Y+CS*.5);g.font='bold 18px sans-serif'});
+if(G.dro){g.strokeStyle='#7be08c';g.setLineDash([4,4]);g.beginPath();g.arc((G.dro.x+.5)*CS,(G.dro.y+.5)*CS,6*CS,0,6.3);g.stroke();g.setLineDash([])}
+G.st.forEach(s=>{if(s.t>0){g.strokeStyle='#ff6b5b';g.beginPath();g.arc((s.x+.5)*CS,(s.y+.5)*CS,1.7*CS*(.5+s.t%1/2),0,6.3);g.stroke()}else{g.fillStyle='rgba(255,180,60,.5)';g.beginPath();g.arc((s.x+.5)*CS,(s.y+.5)*CS,1.7*CS,0,6.3);g.fill()}});
+E.forEach(e=>{if(e.hp<=0)return;const vis=G.t-e.seen<.3,gh=G.t-e.seen<10;if(!vis&&!gh)return;g.globalAlpha=vis?1:.35;const X=((vis?e.x:e.lx)+.5)*CS,Y=((vis?e.y:e.ly)+.5)*CS;g.fillStyle='#e0483b';g.beginPath();g.moveTo(X,Y-15);g.lineTo(X+15,Y);g.lineTo(X,Y+15);g.lineTo(X-15,Y);g.fill();g.fillStyle='#fff';g.font='bold 13px sans-serif';g.fillText(TY[e.t].c,X,Y);if(vis){g.fillStyle='#400';g.fillRect(X-14,Y+16,28,3);g.fillStyle='#f66';g.fillRect(X-14,Y+16,28*Math.max(0,e.hp/e.mhp),3)}g.globalAlpha=1;g.font='bold 18px sans-serif'});
+U.forEach((u,i)=>{if(u.hp<=0)return;if(u.inb){if(u.lz){const X=(u.lz[0]+.5)*CS,Y=(u.lz[1]+.5)*CS;g.strokeStyle=i==sel?'#fff':'#62b8ff';g.setLineDash([4,3]);g.strokeRect(X-14,Y-14,28,28);g.setLineDash([]);g.fillStyle='#62b8ff';g.font='12px sans-serif';g.fillText(u.cs[0]+(u.eta|0)+'s',X,Y);g.font='bold 18px sans-serif'}return}
+if(u.path.length){g.strokeStyle=i==sel?'#fff':'rgba(98,184,255,.5)';g.setLineDash([5,4]);g.beginPath();g.moveTo((u.x+.5)*CS,(u.y+.5)*CS);u.path.forEach(q=>g.lineTo((q[0]+.5)*CS,(q[1]+.5)*CS));g.stroke();g.setLineDash([])}
+const X=(u.x+.5)*CS,Y=(u.y+.5)*CS;g.fillStyle=u.fight?'#ffd24a':'#3d9bea';g.fillRect(X-14,Y-14,28,28);if(i==sel){g.strokeStyle='#fff';g.lineWidth=2;g.strokeRect(X-17,Y-17,34,34);g.lineWidth=1}g.fillStyle='#03121f';g.font='bold 13px sans-serif';g.fillText(u.cs[0]+TY[u.t].c,X,Y);g.fillStyle='#022';g.fillRect(X-14,Y+16,28,3);g.fillStyle='#7be08c';g.fillRect(X-14,Y+16,28*Math.max(0,u.hp/u.mhp),3);g.font='bold 18px sans-serif'});
+g.fillStyle='rgba(180,220,190,.5)';g.font='10px sans-serif';for(let x=0;x<W;x++)g.fillText(String.fromCharCode(65+x),x*CS+CS/2,7);for(let y=0;y<H;y++)g.fillText(y+1,6,y*CS+CS/2);
+if(G.wx=='안개'){g.fillStyle='rgba(200,210,200,.12)';g.fillRect(0,0,cv.width,cv.height)}if(G.wx=='야간'){g.fillStyle='rgba(0,10,40,.25)';g.fillRect(0,0,cv.width,cv.height)}
+if(ev){$('tb').style.width=Math.max(0,ev.t/18*100)+'%'}}
+function loop(n){try{loop0(n)}catch(e){console.error(e)}requestAnimationFrame(loop)}
+function loop0(n){const dt=Math.min(.1,(n-last)/1000);last=n;if(G.run&&!G.pause&&!G.over){const s=dt*G.sp,k=Math.ceil(G.sp);for(let i=0;i<k;i++)upd(s/k)}else if(!G.run){const F=U.filter(u=>u.hp>0&&!u.inb);vg.forEach(r=>r.fill(0));F.forEach(u=>{for(let j=0;j<H;j++)for(let i=0;i<W;i++)if(Math.hypot(i-u.x,j-u.y)<=TY[u.t].vis)vg[j][i]=1});ui()}draw()}
+/* ===== v2: 프레데터 IR 카메라 · 자율 분대 ===== */
+const stl=document.createElement('style');stl.textContent='body{background:#050706}#hud,#log,.chip,#bar button,#modes button{font-family:ui-monospace,Menlo,monospace}#hud{background:#0a0e0c}#log{background:#070a08;font-size:12.5px}.chip{background:#0c130f;font-size:12px}canvas{border-bottom:1px solid #555}';document.head.appendChild(stl);
+let T=0,cam={cx:W/2,cy:H/2,z:1,f:0};const BD=[],NS={inf:5,rec:3,arm:2,snp:2,spc:4,aa:1};
+const TC=document.createElement('canvas');TC.width=W*CS;TC.height=H*CS;const SC=document.createElement('canvas');SC.width=6;SC.height=6;{const c=SC.getContext('2d');c.fillStyle='rgba(0,0,0,.3)';c.fillRect(0,0,6,2)}
+const hs=(x,y,k)=>{const h=Math.sin(x*127.1+y*311.7+k*74.7)*43758.5453;return h-Math.floor(h)};
+function toW(fx,fy){const w=cv.width,h=cv.height;return[((fx*w-w/2)/cam.z)/CS+cam.cx-.5,((fy*h-h/2)/cam.z)/CS+cam.cy-.5]}
+function genCover(){CV=[];const add=(x,y)=>{const i=Math.round(x),j=Math.round(y);if(i<0||j<0||i>=W||j>=H||(m[j][i]!=0&&m[j][i]!=4))return;CV.push({x:i+R(-.25,.25),y:j+R(-.25,.25),t:P(['sand','wall','car','rub'])})};PT.forEach(p=>{for(let i=0;i<5;i++)add(p.x+RI(-3,3),p.y+RI(-3,3))});for(let i=0;i<14;i++)add(RI(1,W-2),RI(0,H-1))}
+function bake(){const q=TC.getContext('2d');for(let y=0;y<H;y++)for(let x=0;x<W;x++){const k=m[y][x],X=x*CS,Y=y*CS,bs=([38,48,70,14,78][k]+hs(x,y,1)*10)|0;q.fillStyle=`rgb(${bs},${bs},${bs})`;q.fillRect(X,Y,CS,CS);
+if(k==0||k==1)for(let i=0;i<14;i++){const b=(bs+(hs(x,y,i+5)-.5)*22)|0;q.fillStyle=`rgb(${b},${b},${b})`;q.fillRect(X+hs(x,y,i+20)*CS,Y+hs(x,y,i+40)*CS,3,3)}
+if(k==4){q.fillStyle='rgba(210,210,210,.35)';const hz=(m[y][x+1]==4||m[y][x-1]==4);for(let i=0;i<CS;i+=10)hz?q.fillRect(X+i,Y+CS/2-1,5,2):q.fillRect(X+CS/2-1,Y+i,2,5)}
+if(k==3){q.strokeStyle='rgba(120,120,120,.35)';for(let i=0;i<3;i++){q.beginPath();q.moveTo(X+2,Y+8+i*12);q.quadraticCurveTo(X+CS/2,Y+3+i*12,X+CS-2,Y+8+i*12);q.stroke()}}
+if(k==1)for(let i=0;i<6;i++){const cx=X+hs(x,y,i+60)*CS,cy=Y+hs(x,y,i+70)*CS,r=7+hs(x,y,i+80)*6;q.fillStyle='rgba(0,0,0,.4)';q.beginPath();q.arc(cx+4,cy+5,r,0,6.3);q.fill();const b=(70+hs(x,y,i+90)*40)|0;q.fillStyle=`rgb(${b},${b},${b})`;q.beginPath();q.arc(cx,cy,r,0,6.3);q.fill();q.fillStyle='rgba(255,255,255,.12)';q.beginPath();q.arc(cx-2,cy-2,r*.45,0,6.3);q.fill()}
+if(k==2){const w=CS-8,b=(105+hs(x,y,3)*30)|0;q.fillStyle='rgba(0,0,0,.5)';q.fillRect(X+8,Y+9,w,w);q.fillStyle=`rgb(${b},${b},${b})`;q.fillRect(X+3,Y+3,w,w);q.strokeStyle='rgba(240,240,240,.85)';q.lineWidth=2;q.strokeRect(X+3,Y+3,w,w);q.lineWidth=1;q.strokeStyle='rgba(0,0,0,.35)';q.beginPath();q.moveTo(X+3,Y+3+w/2);q.lineTo(X+3+w,Y+3+w/2);q.stroke();q.fillStyle='rgba(235,235,235,.7)';q.fillRect(X+8+hs(x,y,4)*14,Y+8,8,7);q.fillStyle='rgba(0,0,0,.3)';q.fillRect(X+10,Y+CS-16,12,6)}}
+CV.forEach(c=>{const X=(c.x+.5)*CS,Y=(c.y+.5)*CS;q.fillStyle='rgba(0,0,0,.45)';if(c.t=='sand'){for(let i=-2;i<=2;i++){q.fillRect(X+i*6-1,Y-Math.abs(i)*2+3,7,5);q.fillStyle='#a8a8a8';q.fillRect(X+i*6-3,Y-Math.abs(i)*2,7,5);q.fillStyle='rgba(0,0,0,.45)'}}else if(c.t=='wall'){q.fillRect(X-10,Y-1,26,6);q.fillStyle='#c4c4c4';q.fillRect(X-12,Y-4,26,6)}else if(c.t=='car'){q.fillRect(X-9,Y-3,24,13);q.fillStyle='#777';q.fillRect(X-12,Y-6,24,13);q.fillStyle='#bbb';q.fillRect(X-12,Y-6,8,13)}else{for(let i=0;i<6;i++){q.fillStyle=`rgb(${120+i*14},${120+i*14},${120+i*14})`;q.fillRect(X-10+hs(c.x,c.y,i)*18,Y-6+hs(c.x,c.y,i+9)*12,5,4)}}})}
+function sold(o){const n=NS[o.t];if(!o.s){o.s=[...Array(n)].map((_,i)=>({x:o.x+R(-.3,.3),y:o.y+R(-.3,.3),ox:(i-(n-1)/2)*.22,oy:R(-.22,.22)}));o.sc=n}const al=Math.max(1,Math.min(n,Math.ceil(Math.max(0,o.hp)/o.mhp*n)));while(o.sc>al){o.sc--;const s=o.s[o.sc];BD.push({x:s.x,y:s.y})}return al}
+function sq(o,tg,fire,a){const al=sold(o),big=o.t=='arm'||o.t=='aa',ang=tg?Math.atan2(tg.y-o.y,tg.x-o.x):0,bld=m[Math.round(o.y)][Math.round(o.x)]==2;g.globalAlpha=a*(bld?.5:1);
+for(let i=0;i<al;i++){const s=o.s[i];let tx=o.x+s.ox,ty=o.y+s.oy;if(fire&&tg){const d=i%2?.18:-.05;tx+=Math.cos(ang)*d+Math.sin(T*3+i)*.04;ty+=Math.sin(ang)*d+Math.cos(T*2.7+i)*.04}s.x+=(tx-s.x)*.12;s.y+=(ty-s.y)*.12;const X=(s.x+.5)*CS,Y=(s.y+.5)*CS;
+if(big){g.fillStyle='rgba(0,0,0,.5)';g.fillRect(X-8,Y-3,22,13);g.fillStyle='#ececec';g.fillRect(X-11,Y-6,22,13);g.fillStyle='#fff';g.fillRect(X-4,Y-4,9,9);g.strokeStyle='#fff';g.lineWidth=3;g.beginPath();g.moveTo(X,Y);g.lineTo(X+Math.cos(ang)*17,Y+Math.sin(ang)*17);g.stroke();g.lineWidth=1}
+else{g.fillStyle='rgba(0,0,0,.45)';g.beginPath();g.ellipse(X+3,Y+4,4,2.5,0,0,6.3);g.fill();g.fillStyle='#fff';g.beginPath();g.arc(X,Y,3.4,0,6.3);g.fill();g.fillRect(X-2,Y+2,4,5)}
+if(fire&&tg&&Math.random()<.28){g.strokeStyle='rgba(255,255,255,.95)';g.beginPath();g.moveTo(X,Y);g.lineTo(X+Math.cos(ang)*(14+Math.random()*10),Y+Math.sin(ang)*(14+Math.random()*10));g.stroke();g.fillStyle='#fff';g.fillRect(X+Math.cos(ang)*6-2,Y+Math.sin(ang)*6-2,4,4)}}
+if(fire&&tg&&Math.random()<.3){g.fillStyle='#fff';g.fillRect((tg.x+.5)*CS+Math.random()*16-8,(tg.y+.5)*CS+Math.random()*16-8,4,4)}g.globalAlpha=1}
+function brk(X,Y,r,c){g.strokeStyle=c;g.lineWidth=2;const k=7;[[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a,b])=>{g.beginPath();g.moveTo(X+a*r,Y+b*(r-k));g.lineTo(X+a*r,Y+b*r);g.lineTo(X+a*(r-k),Y+b*r);g.stroke()});g.lineWidth=1}
+function hudo(){const w=cv.width,h=cv.height;g.fillStyle=g.createPattern(SC,'repeat');g.fillRect(0,0,w,h);const gr=g.createRadialGradient(w/2,h/2,h*.35,w/2,h/2,h*.9);gr.addColorStop(0,'rgba(0,0,0,0)');gr.addColorStop(1,'rgba(0,0,0,.7)');g.fillStyle=gr;g.fillRect(0,0,w,h);
+g.strokeStyle='rgba(240,240,240,.85)';g.lineWidth=2;[[12,12,1,1],[w-12,12,-1,1],[12,h-12,1,-1],[w-12,h-12,-1,-1]].forEach(([x,y,a,b])=>{g.beginPath();g.moveTo(x,y+b*30);g.lineTo(x,y);g.lineTo(x+a*30,y);g.stroke()});g.lineWidth=1;g.beginPath();[[-26,0,-8,0],[8,0,26,0],[0,-26,0,-8],[0,8,0,26]].forEach(([a,b,c,d])=>{g.moveTo(w/2+a,h/2+b);g.lineTo(w/2+c,h/2+d)});g.stroke();
+
+g.fillStyle='#eee';g.font='bold 22px monospace';g.textAlign='left';g.textBaseline='alphabetic';g.fillText(G.dv?'RQ-11 DRONE EO':'MQ-9 IR WHT',26,38);g.fillText('ALT 18400FT HDG '+(90+Math.sin(T/9)*6|0),26,64);g.fillText('ZOOM x'+cam.z.toFixed(1),26,h-24);g.textAlign='right';const t=G.t|0;g.fillText(`T+${String(t/60|0).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`,w-26,38);if(Math.sin(T*4)>0){g.fillStyle='#f55';g.fillText('● REC',w-26,64)}g.fillStyle='#eee';g.fillText(G.wx+' '+G.code,w-26,h-24);
+if(G.jam>0){for(let i=0;i<5;i++){g.fillStyle='rgba(255,255,255,.15)';g.fillRect(0,Math.random()*h,w,2+Math.random()*5)}}if(!G.run){g.textAlign='center';g.fillStyle='#ffd24a';g.font='bold 20px monospace';g.fillText('— 계획 단계: 침투 지점을 지정하세요 —',w/2,h-60)}g.textAlign='center';g.textBaseline='middle'}
+draw=function(){T=performance.now()/1000;const f=cam.f&&U[sel]&&U[sel].hp>0&&!U[sel].inb?U[sel]:null,dv=G.dv&&G.dro,tz=dv?Math.max(cam.mz,2.4):f?Math.max(cam.mz,2):cam.mz,hxw=cv.width/2/tz/CS,hyw=cv.height/2/tz/CS,c0=dv?G.dro.x+.5:f?f.x+.5:cam.mx,c1=dv?G.dro.y+.5:f?f.y+.5:cam.my,tx=Math.max(0,Math.min(W,c0)),ty=Math.max(0,Math.min(H,c1));cam.mx=tx;cam.my=ty;cam.z+=(tz-cam.z)*.08;cam.cx+=(tx-cam.cx)*.08;cam.cy+=(ty-cam.cy)*.08;
+g.setTransform(1,0,0,1,0,0);g.fillStyle='#000';g.fillRect(0,0,cv.width,cv.height);g.save();g.translate(cv.width/2+Math.sin(T*1.3),cv.height/2+Math.cos(T*1.1));g.scale(cam.z,cam.z);g.translate(-cam.cx*CS,-cam.cy*CS);g.textAlign='center';g.textBaseline='middle';g.drawImage(TC,0,0);
+for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(!vg[y][x]){g.fillStyle=ex[y][x]?'rgba(0,0,0,.45)':'rgba(0,0,0,.78)';g.fillRect(x*CS,y*CS,CS,CS)}
+g.fillStyle='#4a4a4a';g.fillRect(0,hy*CS+4,CS*.45,CS-8);g.font='bold 18px monospace';
+PT.forEach(p=>{const X=(p.x+.5)*CS,Y=(p.y+.5)*CS,c=p.own?'#7fe7ff':p.base?'#ff6b5b':'#fff';g.strokeStyle=c;g.fillStyle=c;g.beginPath();g.moveTo(X-8,Y+10);g.lineTo(X-8,Y-14);g.stroke();g.beginPath();g.moveTo(X-8,Y-14);g.lineTo(X+8,Y-9);g.lineTo(X-8,Y-4);g.fill();if(p.pr>0&&p.pr<1){g.beginPath();g.arc(X,Y,CS*.6,-1.57,-1.57+6.28*p.pr);g.stroke()}g.fillStyle='#fff';g.fillText(p.n,X,Y+CS*.62)});
+BD.forEach(b=>{g.fillStyle='rgba(190,190,190,.3)';g.beginPath();g.ellipse((b.x+.5)*CS,(b.y+.5)*CS,5,2.5,.4,0,6.3);g.fill()});
+if(G.dro){g.strokeStyle='#fff';g.setLineDash([6,6]);g.beginPath();g.arc((G.dro.x+.5)*CS,(G.dro.y+.5)*CS,6*CS,0,6.3);g.stroke();g.setLineDash([])}
+const fl=U.filter(u=>u.hp>0&&!u.inb);
+E.forEach(e=>{if(e.hp<=0)return;const vis=G.t-e.seen<.3;if(!vis&&G.t-e.seen>10)return;if(!vis){const X=(e.lx+.5)*CS,Y=(e.ly+.5)*CS;brk(X,Y,16,'rgba(255,90,80,.4)');g.fillStyle='rgba(255,120,110,.6)';g.font='bold 16px monospace';g.fillText('LKP',X,Y-24);return}
+const tg=e.alert>0?near(fl,e,TY[e.t].rg):null;sq(e,tg,!!tg,1);const X=(e.x+.5)*CS,Y=(e.y+.5)*CS;brk(X,Y,22,'#ff5a4d');g.fillStyle='#ff8a7d';g.font='bold 18px monospace';g.fillText(TY[e.t].n+(e.alert>0?'!':''),X,Y-30)});
+U.forEach((u,i)=>{if(u.hp<=0)return;const S=i==sel;if(u.inb){if(u.lz){const X=(u.lz[0]+.5)*CS,Y=(u.lz[1]+.5)*CS;g.strokeStyle=S?'#fff':'#7fe7ff';g.setLineDash([5,4]);g.strokeRect(X-18,Y-18,36,36);g.setLineDash([]);g.fillStyle='#7fe7ff';g.font='bold 18px monospace';g.fillText(u.cs+' LZ '+(u.eta|0)+'s',X,Y-28)}return}
+if(u.path.length){g.strokeStyle=S?'#fff':'rgba(127,231,255,.55)';g.setLineDash([5,5]);g.beginPath();g.moveTo((u.x+.5)*CS,(u.y+.5)*CS);u.path.forEach(q=>g.lineTo((q[0]+.5)*CS,(q[1]+.5)*CS));g.stroke();g.setLineDash([])}
+if(u.obj&&S){g.strokeStyle='#ffd24a';const X=(u.obj[0]+.5)*CS,Y=(u.obj[1]+.5)*CS;g.strokeRect(X-10,Y-10,20,20)}
+const tg=u.fight?near(E,u,TY[u.t].rg):null;sq(u,tg,!!tg,1);const X=(u.x+.5)*CS,Y=(u.y+.5)*CS;brk(X,Y,22,S?'#fff':'#7fe7ff');g.fillStyle='#7fe7ff';g.beginPath();g.moveTo(X-6,Y-36);g.lineTo(X+6,Y-36);g.lineTo(X,Y-27);g.fill();g.font='bold 18px monospace';g.fillText(u.cs+(u.act?' '+u.act:''),X,Y-44)});
+G.st.forEach(s=>{const X=(s.x+.5)*CS,Y=(s.y+.5)*CS;if(s.t>0){g.strokeStyle='#fff';g.beginPath();g.arc(X,Y,1.7*CS*(.6+s.t%1*.4),0,6.3);g.stroke();g.beginPath();g.moveTo(X-12,Y);g.lineTo(X+12,Y);g.moveTo(X,Y-12);g.lineTo(X,Y+12);g.stroke()}else{const a=Math.max(0,1+s.t/1.2);g.fillStyle=`rgba(255,255,255,${a*.9})`;g.beginPath();g.arc(X,Y,1.7*CS*(1+(-s.t)*.6),0,6.3);g.fill()}});
+if(G.wx=='안개'){g.fillStyle='rgba(200,200,200,.12)';g.fillRect(0,0,W*CS,H*CS)}try{drawFX()}catch(e){}g.restore();RT=0;hudo();if(ev)$('tb').style.width=Math.max(0,ev.t/18*100)+'%'};
+const _order=order;order=function(u,x,y){_order(u,x,y);if(!u.inb)u.obj=[x,y]};
+function auto(dt){U.forEach(u=>{if(u.hp<=0||u.inb)return;u.cd=(u.cd||0)-dt;if(!u.path.length)u.mv=0;const ns=E.filter(e=>e.hp>0&&e.t!='aa'&&D(e,u)<6.5),en=ns.reduce((s,e)=>s+e.hp*TY[e.t].atk,0),me=u.hp*TY[u.t].atk*(u.mode=='assault'?1.2:1);
+u.act=u.retr>0?'후퇴':u.fight?'교전':u.path.length?'이동':'대기';
+if(u.retr>0){u.retr-=dt;if(u.retr<=0&&u.obj&&!ns.length){_order(u,u.obj[0],u.obj[1]);u.mv=0;say(u.cs,'전열 재정비 완료, 재진격한다.')}return}
+if(ns.length&&u.mode!='hold'&&u.mode!='assault'&&u.cd<=0){if(en>me*1.6||(u.hp<u.mhp*.35)){u.retr=12;u.cd=15;u.mv=1;_order(u,Math.max(0,Math.round(u.x)-4),Math.round(u.y));say(u.cs,P(['전력 열세! 자율 판단으로 후퇴한다!','적 화력이 너무 강하다, 후퇴 중!','인원 손실 심각, 일시 철수한다.']),'r');return}
+if(u.fight&&!CV.concat([]).some(c=>Math.hypot(c.x-u.x,c.y-u.y)<.6)&&![1,2,5].includes(m[Math.round(u.y)][Math.round(u.x)])){let b=null,bd=2.6;CV.forEach(c=>{const d=D(c,u);if(d<bd){bd=d;b=[Math.round(c.x),Math.round(c.y)]}});for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const x=Math.round(u.x)+i,y=Math.round(u.y)+j;if(x>=0&&y>=0&&x<W&&y<H&&[1,2,5].includes(m[y][x])&&cost(u.t,x,y)<99&&Math.hypot(i,j)<bd){bd=Math.hypot(i,j);b=[x,y]}}
+if(b){u.cd=6;u.mv=1;_order(u,b[0],b[1]);if(rnd()<.6)say(u.cs,P(['엄폐물로 이동하며 응사한다!','엄폐 위치 확보 중, 교전 계속!']))}}}
+if(!ns.length&&!u.path.length&&u.obj&&u.cd<=0&&D(u,{x:u.obj[0],y:u.obj[1]})>1.2){_order(u,u.obj[0],u.obj[1]);u.cd=3}})}
+const _upd=upd;upd=function(dt){const d=G.dro;if(d&&d.tx!=null){const dx=d.tx-d.x,dy=d.ty-d.y,dd=Math.hypot(dx,dy),s=3*dt;if(dd<=s){d.x=d.tx;d.y=d.ty}else{d.x+=dx/dd*s;d.y+=dy/dd*s}}auto(dt);_upd(dt);if(!G.dro)G.dv=0};
+const _ui=ui;ui=function(){_ui();U.forEach(u=>{if(u.el&&u.hp>0&&u.act)u.el.firstChild.innerHTML+=' <small style="color:#ffd24a">'+u.act+'</small>'})};
+const _init=init;init=function(){_init();BD.length=0;cam={cx:W/2,cy:H/2,z:1,f:0};genCover();bake();const b=document.createElement('button');b.textContent='추적';b.onclick=()=>{cam.f=!cam.f;b.className=cam.f?'on':''};$('bar').appendChild(b);$('brief').insertAdjacentHTML('afterbegin','<b>당신은 명령만 내립니다.</b> 분대는 엄폐·교전·후퇴·재진격을 스스로 판단합니다. 화면은 무인기 IR 영상입니다.<br>')};
+let RT=0;{const _ft=CanvasRenderingContext2D.prototype.fillText;g.fillText=function(t,x,y){if(!RT)return _ft.call(g,t,x,y);g.save();g.translate(x,y);g.rotate(Math.PI/2);_ft.call(g,t,0,0);g.restore()}}
+const st2=document.createElement('style');st2.textContent='#app #mw{flex:1;min-height:0;display:flex;justify-content:center;background:#000;order:1}#app canvas{width:auto;height:auto;max-width:100%;max-height:100%;aspect-ratio:560/880;touch-action:none}#app #log{flex:none;height:76px;min-height:0;order:2;padding:4px 8px}#vc{order:3;display:flex;flex-wrap:wrap;justify-content:center;padding:2px 6px}#vc button{min-width:42px;font-size:16px}#bar{order:4}#chips{order:5}#modes{order:6}#hud{order:0}#brief{max-height:55%;overflow:auto}';document.head.appendChild(st2);
+function zoom(k){cam.mz=Math.max(.55,Math.min(3.5,cam.mz*k))}function pan(a,b){cam.f=0;const s=3/cam.mz;cam.mx+=a*s;cam.my+=b*s}
+let pd=null,drg=0;cv.addEventListener('pointerdown',e=>{pd={x:e.clientX,y:e.clientY};drg=0});
+cv.addEventListener('pointermove',e=>{if(!pd)return;const dx=e.clientX-pd.x,dy=e.clientY-pd.y;if(!drg&&Math.hypot(dx,dy)<10)return;drg=1;if(G.dv&&G.dro)return;const k=cv.width/cv.getBoundingClientRect().width;cam.f=0;cam.mx-=dx*k/cam.z/CS;cam.my-=dy*k/cam.z/CS;pd={x:e.clientX,y:e.clientY}});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,()=>{pd=null}));cv.addEventListener('click',e=>{if(drg){e.stopImmediatePropagation();drg=0}},true);
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.2:1/1.2)},{passive:false});
+const _i2=init;init=function(){_i2();Object.assign(cam,{mz:1,mx:W/2,my:H/2});
+if(!$('vc')){const v=document.createElement('div');v.id='vc';[['＋',()=>zoom(1.4)],['－',()=>zoom(1/1.4)],['◀',()=>pan(0,-1)],['▲',()=>pan(1,0)],['▼',()=>pan(-1,0)],['▶',()=>pan(0,1)]].forEach(([l,f])=>{const b=document.createElement('button');b.textContent=l;b.onclick=f;v.appendChild(b)});const c=document.createElement('button');c.id='bc';c.textContent='카메라 복귀';c.className='go';c.style.display='none';c.onclick=()=>{G.dv=0};v.appendChild(c);$('bar').before(v)}
+$('bd').onclick=()=>{if(G.dro){G.dv=!G.dv;return}if(G.dr<=0)return hq('가용 드론 없음.');G.dr--;const u=U[sel],s=u&&u.hp>0&&!u.inb?u:{x:0,y:hy};G.dro={x:s.x,y:s.y,t:60};G.dv=1;sup=null;hq('드론 투입. 지도를 눌러 비행 목표를 지정하라. 복귀 버튼으로 카메라로 돌아간다.')}};
+const _ui3=ui;ui=function(){_ui3();if(!$('bd'))return;$('bd').textContent=G.dro?(G.dv?'드론 조종중':'드론 보기'):'드론 '+G.dr;$('bd').className=G.dv?'on':'';const c=$('bc');if(c)c.style.display=G.dv?'':'none'};
+const st3=document.createElement('style');st3.textContent='#app #mw #log{position:absolute;left:0;right:0;bottom:0;height:74px;flex:none;background:rgba(4,8,5,.5);pointer-events:none;overflow:hidden;font-size:11.5px;padding:3px 8px;border:0;z-index:2}#app #mw #ev{bottom:80px}#app #mw #vc{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;flex-wrap:nowrap;padding:0;z-index:3}#vc button{width:42px;min-width:0;height:40px;opacity:.85;background:rgba(10,20,14,.75);padding:0;margin:2px 0}#bar button,#modes button{padding:5px 8px;font-size:12px;margin:1px}#bar,#modes,#chips{flex-wrap:nowrap;overflow-x:auto;padding:1px 4px;flex:none}.chip{flex:0 0 auto;min-width:88px;padding:2px 5px;font-size:11px}#hud{flex-wrap:nowrap;overflow:hidden;white-space:nowrap;padding:3px 8px;font-size:11px;gap:2px 10px}';document.head.appendChild(st3);
+const _i3=init;init=function(){_i3();const mw=$('mw');if($('log').parentNode!==mw)mw.appendChild($('log'));if($('vc').parentNode!==mw)mw.appendChild($('vc'));$('bc').textContent='복귀';$('bc').style.fontSize='11px'};
+/* ===== v3: 가로 화면 · 명령 버튼 · 상황 변수 ===== */
+let ORD='move';const ORDS=[['move','이동'],['atk','공격'],['hid','은닉'],['def','방어'],['ret','후퇴']];
+function cmd(u,tx,ty){const o=ORD;u.retr=0;
+if(o=='atk'){u.mode='assault';order(u,tx,ty);say(u.cs,P(['공격 개시! 목표로 전진한다.','돌격 대형으로 전개, 교전하며 이동!']))}
+else if(o=='hid'){u.mode='stealth';order(u,tx,ty);say(u.cs,P(['은닉 이동, 발각되지 않게 접근한다.','엄폐물 이용해 조용히 이동 중.']))}
+else if(o=='def'){u.mode='hold';order(u,tx,ty);say(u.cs,'해당 위치 이동 후 방어 태세 전환.')}
+else if(o=='ret'){u.mode='';_order(u,tx,ty);u.obj=[tx,ty];u.retr=8;u.mv=1;say(u.cs,'후퇴한다! 엄호 바람.','r')}
+else{u.mode='';order(u,tx,ty);say(u.cs,P(['이동한다.','지시 접수, 이동 개시.']))}}
+const _auto=auto;auto=function(dt){_auto(dt);U.forEach(u=>{if(u.hp<=0||u.inb||u.mode!='assault'||u.path.length||u.fight||(u.cd||0)>0)return;const e=near(E.filter(x=>G.t-x.seen<3),u,9);if(e){_order(u,Math.round(e.x),Math.round(e.y));u.cd=2;u.mv=0}})};
+function addChip(u,i){const b=document.createElement('button');b.className='chip';b.onclick=()=>{sel=i;sup=null;ui()};b.innerHTML='<span></span><div class="hb"><i></i></div>';$('chips').appendChild(b);u.el=b}
+function sitTick(dt){if(!G.run)return;G.sn=G.sn==null?R(25,40):G.sn-dt;G.thr=1+Math.floor(G.t/120);if(Math.floor(G.t/90)>(G.es||0)){G.es=Math.floor(G.t/90);AI.res++}if(G.sn>0)return;G.sn=R(28,55);
+const L=[()=>{const t=P(['inf','inf','arm','snp','spc']),ins=t=='arm'?'ground':P(['heli','para']),used=U.map(u=>u.cs),cs=NATO.concat(['호텔','인디아']).find(n=>!used.includes(n))||'R'+U.length,lz=pass(t,2+RI(0,3),hy+RI(-2,2));const u={cs,t,ins,x:.5,y:hy,hp:TY[t].hp,mhp:TY[t].hp,mode:'',path:[],am:100,inb:ins!='ground',eta:R(15,25),lz:ins=='ground'?null:lz,stun:0,roe:0,ld:-99,w:0};if(!u.inb){[u.x,u.y]=pass(t,0,hy)}U.push(u);addChip(u,U.length-1);return['지휘부','아군 증원: '+cs+' 분대('+TY[t].n+', '+INS[ins].slice(2)+') '+(u.inb?'도착 예정':'합류'),'h']},
+()=>{G.air++;return['지휘부','항공 지원 자산 1기 추가 배정. 현재 '+G.air+'기','h']},
+()=>{U.forEach(u=>{u.am=Math.min(100,u.am+40)});return['지휘부','보급 투하 완료. 전 부대 탄약 보충.','h']},
+()=>{G.dr++;return['지휘부','정찰 드론 1기 추가 지원.','h']},
+()=>{AI.res+=2;const bs=PT[3],t=near(U.filter(u=>!u.inb),bs,99)||PT[0];for(let i=0;i<RI(1,2);i++)spawnE(P(['inf','arm','inf']),bs.x-1,bs.y+RI(-1,1),t);return['첩보','적 증원 병력이 본진에서 출발한 징후!','r']},
+()=>{const p=P(PT.slice(0,3));spawnE('aa',p.x+R(-2,2),p.y+R(-2,2));return['첩보','적이 대공 방어망을 증강하고 있다.','i']},
+()=>{G.wx=P(['맑음','안개','야간','비']);G.vm={'맑음':1,'안개':.6,'야간':.7,'비':.85}[G.wx];return['기상반','기상 변화: '+G.wx+'. 시야에 영향.','i']},
+()=>{const own=PT.slice(0,3).filter(p=>p.own);if(!own.length)return null;const p=P(own);for(let i=0;i<2;i++)spawnE('inf',PT[3].x-1,PT[3].y,p);return['첩보','적이 '+p.n+' 탈환 반격 부대를 편성했다.','r']}];
+const a=P(L)();if(a){say(a[0],a[1],a[2]);G.sl=G.sl||[];G.sl.unshift(a[1]);G.sl.length=Math.min(G.sl.length,4)}}
+const _u3=upd;upd=function(dt){sitTick(dt);_u3(dt)};
+const ptrs=new Map();let pdist=0;const pd2=()=>{const a=[...ptrs.values()];return a.length<2?0:Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1])};
+cv.addEventListener('pointerdown',e=>{ptrs.set(e.pointerId,[e.clientX,e.clientY]);if(ptrs.size==2){pd=null;drg=1;pdist=pd2()}});
+cv.addEventListener('pointermove',e=>{if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,[e.clientX,e.clientY]);if(ptrs.size==2){const d=pd2();if(pdist>0&&d>0)zoom(d/pdist);pdist=d;drg=1}});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,e=>{ptrs.delete(e.pointerId);pdist=0}));
+const st4=document.createElement('style');st4.textContent='#app{display:grid;grid-template-columns:148px minmax(0,1fr) 168px;grid-template-rows:auto minmax(0,1fr);max-width:none;margin:0;height:100%}#hud{grid-column:1/4;grid-row:1}#lp{grid-column:1;grid-row:2;display:flex;flex-direction:column;min-height:0;overflow:auto;border-right:1px solid var(--ln)}#app #mw{grid-column:2;grid-row:2}#rp{grid-column:3;grid-row:2;display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--ln)}#app #lp #chips{flex-direction:column;flex-wrap:nowrap;overflow:visible;flex:none}#app .chip{min-width:0;width:100%;margin:2px 0}#cmds{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:4px}#cmds button{margin:0;padding:9px 2px;font-size:13px}#app #rp #bar{flex-wrap:wrap;overflow:visible}#sit{font-size:11.5px;padding:4px 8px;color:var(--dm);border-top:1px solid var(--ln);border-bottom:1px solid var(--ln);flex:none}#app #rp #log{position:static;flex:1;height:auto;min-height:0;pointer-events:auto;background:#070a08;overflow:auto;font-size:11.5px}#app #mw #vc{display:none}#app #mw #ev{bottom:6px}#app #mw #brief{left:6px;right:auto;top:6px;bottom:auto;width:58%;max-height:85%;font-size:11.5px}#mini{position:absolute;left:6px;top:6px;z-index:2;background:rgba(5,10,7,.6);border:1px solid var(--ln);padding:4px 7px;font-size:11px;border-radius:5px;pointer-events:none}#zm{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:3}#zm button{width:40px;height:38px;padding:0;background:rgba(10,20,14,.75)}#app canvas{aspect-ratio:1360/800}#modes{display:none}#rot{display:none}@media(orientation:portrait){#rot{display:flex;position:fixed;inset:0;z-index:99;background:#000;align-items:center;justify-content:center;text-align:center;padding:20px;font-size:18px}}';document.head.appendChild(st4);
+const _ui4=ui;ui=function(){_ui4();const s=$('sit');if(!s||!G||!$('cmds'))return;const own=PT.filter(p=>p.own).length,th=Math.min(6,G.thr||1),h=`<b>상황</b><br>위협 ${'▮'.repeat(th)}${'▯'.repeat(6-th)}<br>기상 ${G.wx} · 항공 ${G.air} · 드론 ${G.dr}<br>`+(G.sl||[]).map(x=>'· '+x).join('<br>');if(s._h!==h){s._h=h;s.innerHTML=h}
+const mi=$('mini'),h2=`<b>작전 ${G.code}</b> 목표: 거점 2곳 확보 후 적 사령부 점령<br>확보 ${own}/4 · 경과 ${G.t|0}s`;if(mi._h!==h2){mi._h=h2;mi.innerHTML=h2}mi.style.display=$('brief').hidden?'':'none';[...$('cmds').children].forEach(b=>{b.className=b.dataset.o==ORD?'on':''})};
+const _i4=init;init=function(){_i4();
+if(!$('lp')){const app=$('app'),lp=document.createElement('div'),rp=document.createElement('div'),cm=document.createElement('div'),sit=document.createElement('div'),zm=document.createElement('div'),mini=document.createElement('div'),rot=document.createElement('div');lp.id='lp';rp.id='rp';cm.id='cmds';sit.id='sit';zm.id='zm';mini.id='mini';rot.id='rot';rot.textContent='화면을 가로로 돌려주세요';rot.onclick=()=>rot.remove();
+app.appendChild(lp);app.appendChild(rp);lp.appendChild($('chips'));lp.appendChild(cm);rp.appendChild($('bar'));rp.appendChild(sit);
+ORDS.forEach(([k,l])=>{const b=document.createElement('button');b.textContent=l;b.dataset.o=k;b.onclick=()=>{ORD=k;ui()};cm.appendChild(b)});
+[['＋',()=>zoom(1.4)],['－',()=>zoom(1/1.4)],['추적',()=>{cam.f=!cam.f}]].forEach(([l,f])=>{const b=document.createElement('button');b.textContent=l;b.onclick=f;zm.appendChild(b)});zm.appendChild($('bc'));$('mw').appendChild(zm);$('mw').appendChild(mini);document.body.appendChild(rot)}
+if($('log').parentNode!==$('rp'))$('rp').appendChild($('log'))};
+/* ===== v4: 화력지원 · 작전성향 · 미군 전면전 · 자동지휘 ===== */
+(function(){
+const SU={air:{ic:'폭격',n:'정밀폭격',cd:20,s:'air'},a10:{ic:'A-10',n:'A-10',cd:40,s:'a10'},heli:{ic:'헬기',n:'공격헬기',cd:50,s:'ah'},arty:{ic:'포병',n:'포병',cd:30,s:'ar'},med:{ic:'후송',n:'후송·보급',cd:35,s:'md'}};
+const SN={stealth:'은밀',bal:'균형',ast:'공세'},AL={stealth:{med:1},bal:{air:1,heli:1,arty:1,med:1},ast:{air:1,a10:1,heli:1,arty:1,med:1}};
+const SD={stealth:'발각 반경 -25%·적 증원 지연. 지원은 후송·드론만 승인.',bal:'폭격·공격헬기·포병·후송 승인. A-10은 과잉화력으로 불허.',ast:'전 지원 승인·재사용 -30%. 단 적 경계 +25%·증원 가속.'};
+const USP={inf:{n:'미 보병',hp:110,atk:12,rg:3.2,sp:.7},arm:{n:'M1 전차',hp:280,atk:24,rg:4.6,sp:.85},uh:{n:'AH-64',hp:160,atk:30,rg:5,sp:2.2,fly:1}};
+const AIRK=['air','a10','heli','arty'];let autoPref=0,armE=0;
+const stk=k=>G[SU[k].s]||0,FR=()=>U.filter(u=>u.hp>0&&!u.inb);
+const sd=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy||1,t=Math.max(0,Math.min(1,((p.x-a[0])*dx+(p.y-a[1])*dy)/l));return Math.hypot(p.x-a[0]-dx*t,p.y-a[1]-dy*t)};
+function lg(m,c){const d=document.createElement('div');d.className=c||'i';d.textContent=m;const l=$('log');l.appendChild(d);while(l.children.length>60)l.removeChild(l.firstChild);l.scrollTop=1e9}
+/* 사용 가능 여부 (성향·재고·쿨다운·민간피해) */
+function gl(k){if(!G.run)return'작전 개시 후 사용 가능.';if(G.appr>0)return'성향 전환 승인 대기 '+Math.ceil(G.appr)+'초.';if(!AL[G.style][k])return SN[G.style]+' 성향: '+SU[k].n+' 승인 불가.';if(stk(k)<=0)return SU[k].n+' 가용 자산 없음.';if(G.cd[k]>0)return SU[k].n+' 대기 '+Math.ceil(G.cd[k])+'초.';if(k!='med'&&G.civ>=2&&G.style!='ast')return'민간 피해 누적, 화력 승인 거부(공세 성향 예외).';return''}
+/* 목표 지점 제한 (대공·기상) */
+function tw_(k,x,y){if(k!='air'&&k!='arty'&&E.some(e=>e.t=='aa'&&e.hp>0&&Math.hypot(e.x-x,e.y-y)<5.5))return'대공 위협 구역, 대공진지 제거 전 진입 불가.';if(k=='a10'&&G.wx=='안개')return'시정 불량, A-10 근접항공 불가.';return''}
+function line(x,y){let b=null;[0,Math.PI,.5,-.5,Math.PI+.5,Math.PI-.5,1.57,-1.57].forEach(a=>{const c=Math.cos(a)*3.5,s=Math.sin(a)*3.5,A=[x-c,y-s],B=[x+c,y+s],d=Math.min(9,...FR().map(u=>sd(u,A,B)));if(!b||d>b.d+.3)b={A,B,a,d}});return b}
+function noise(x,y){if(G.style=='stealth')return;const f=near(FR(),{x,y},14);if(f)E.forEach(e=>{if(e.hp>0&&e.t!='aa'&&Math.hypot(e.x-x,e.y-y)<5&&rnd()<.4)alertE(e,f)})}
+function launch(k,x,y,u,by){G[SU[k].s]--;G.cd[k]=SU[k].cd*(G.style=='ast'?.7:1);const j=G.jam>0?6:0,s={k,x,y,ph:0,t:0,ft:0,eta:({air:6,arty:6,a10:8,heli:10,med:10})[k]+j,u};
+if(k=='air'){G.st.push({x:x+(G.wx=='비'?R(-1.5,1.5):R(-.4,.4)),y,t:6+j});noise(x,y);if(by=='p'&&FR().some(f=>D(f,s)<2.4))hq('위험 근접! 아군 이탈 바람!')}
+if(k=='a10'){const l=line(x,y);s.A=l.A;s.B=l.B;s.an=l.a;if(by=='p'&&l.d<1.8)hq('위험 근접! 진입선 상에 아군이 있다!')}
+if(k=='arty'){s.n=0;s.sp=G.wx=='비'?2.2:1.1;if(by=='p'&&FR().some(f=>D(f,s)<2.6))hq('위험 근접! 아군이 탄착 범위에 있다!')}
+if(k!='air')G.sup2.push(s);const t=loc({x,y});
+hq({air:'정밀폭격 접수. '+t+', 착탄 6초.',a10:'A-10 출격. '+t+' 기총소사 진입 '+(s.eta|0)+'초 전, 진입선에서 이탈하라.',heli:'공격헬기 출동. '+t+' 상공 근접지원 '+(s.eta|0)+'초 후 도착.',arty:'포병 사격 승인. '+t+' 초탄 '+(s.eta|0)+'초.',med:'후송·보급 헬기 이륙. '+(s.eta|0)+'초 후 도착.'}[k])}
+function useSup(k,x,y){if(G.over)return;let r=gl(k);if(r){hq(r);sup=null;ui();return}
+if(k=='med'){const u=FR().filter(f=>D(f,{x,y})<1.6).sort((a,b)=>D(a,{x,y})-D(b,{x,y}))[0]||(U[sel]&&U[sel].hp>0&&!U[sel].inb?U[sel]:null);if(!u){hq('구조할 부대를 눌러라.');return}r=tw_('med',u.x,u.y);if(r){hq(r);return}launch('med',u.x,u.y,u,'p');sup=null;ui();return}
+r=tw_(k,x,y);if(r){hq(r+' 다른 지점을 지정하라.');return}launch(k,x,y,null,'p');sup=null;ui()}
+function evSup(en,u){const o=en.t=='arm'?['a10','heli','air','arty']:en.t=='aa'?['air','arty']:['heli','arty','a10','air'];let f='';for(const k of o){const r=gl(k)||tw_(k,en.x,en.y);if(!r){launch(k,en.x,en.y,null,'p');return}f=f||r}
+hq('요청 가능한 화력 지원 없음. '+f+' 해당 부대는 후퇴한다.');u.mode='';_order(u,Math.max(0,Math.round(u.x)-3),Math.round(u.y));u.retr=8;u.mv=1}
+window.useSup=useSup;window.evSup=evSup;
+function civ(x,y,p){if(G.tw)return;PT.forEach(q=>{if(m[q.y][q.x]==2&&p(q)&&rnd()<.2){G.civ++;say('지휘부','민간 시설 피해 보고.','r')}})}
+function shell(x,y){G.st.push({x,y,t:0,d:1});E.forEach(e=>{if(e.hp>0&&D(e,{x,y})<1.3){e.hp-=80;e.alert=Math.max(e.alert,10)}});FR().forEach(u=>{if(D(u,{x,y})<1.3)u.hp-=80});civ(x,y,q=>D(q,{x,y})<1.2)}
+function stepSup(dt){G.sup2.forEach(s=>{
+if(s.ph==0){s.eta-=dt;if(s.eta>0)return;s.ph=1;s.t=0;noise(s.x,s.y);
+if(s.k=='med'){s.ph=3;const u=s.u;if(u.hp<=0)return say('','후송 대상 소실, 헬기 복귀.','r');if(u.fight&&rnd()<.35)return say('','착륙 지점 교전 중! 후송헬기가 격퇴당했다.','r');u.hp=Math.min(u.mhp,u.hp+u.mhp*.45);u.am=100;u.stun=4;u.w=0;say(u.cs,'후송·보급 완료, 전투 복귀 가능!','h')}
+if(s.k=='a10')say('','A-10 진입! 기총소사 개시!','i')}
+else if(s.ph==1){s.t+=dt;
+if(s.k=='a10'){const p=Math.min(1,s.t/3.2),px=s.A[0]+(s.B[0]-s.A[0])*p,py=s.A[1]+(s.B[1]-s.A[1])*p;E.forEach(e=>{if(e.hp>0&&Math.hypot(e.x-px,e.y-py)<1.3){e.hp-=85*dt*(G.wx=='비'?.8:1);e.alert=Math.max(e.alert,10)}});if(!s.us)FR().forEach(u=>{if(Math.hypot(u.x-px,u.y-py)<1)u.hp-=60*dt});
+if(p>=1){s.ph=3;if(!s.us)civ(0,0,q=>sd(q,s.A,s.B)<1.2);say('','A-10 이탈.','h')}}
+if(s.k=='arty'){s.ft-=dt;if(s.ft<=0){if(s.n<4){s.n++;s.ft=.9;shell(s.x+R(-s.sp,s.sp),s.y+R(-s.sp,s.sp))}else s.ph=3}}
+if(s.k=='heli'){if(E.some(e=>e.t=='aa'&&e.hp>0&&Math.hypot(e.x-s.x,e.y-s.y)<6)&&rnd()<.1*dt){s.ph=3;hq('공격헬기 피격! 추락, 지원 상실!');return}
+s.ft-=dt;s.fl=Math.max(0,(s.fl||0)-dt);if(s.ft<=0){s.ft=.9;let b=null,bd=4.5;E.forEach(e=>{if(e.hp>0&&D(e,s)<bd){bd=D(e,s);b=e}});s.tg=b;if(b){b.hp-=G.wx=='안개'?28:42;b.alert=Math.max(b.alert,10);s.fl=.25}}
+if(s.t>22){s.ph=3;say('','헬기 연료 한계, 이탈한다.','h')}}}});G.sup2=G.sup2.filter(s=>s.ph<3)}
+/* ===== 미군 전면전 ===== */
+function startTW(why){if(G.tw||G.over)return;G.tw={t:0,d:3,wv:0,nx:0,ac:0,cap:0};G.A=[];G.sn=1e9;ev=null;$('ev').hidden=true;sup=null;
+say('지휘부',why=='wipe'?'전 분대 교신 두절! 특수작전 실패. 미 전군 전면 개입을 요청한다!':'긴급상황 선포! 미 전군 전면전을 승인했다. 3초 후 개입!','r');}
+const mkA=(t,x,y)=>{const d=USP[t];G.A.push({t,x,y,hp:d.hp,mhp:d.hp,dx:x,dy:y,rt:0,tg:null,sx:x,sy:y,sk:2,ign:[]})};
+function spawnWave(){const T_=G.tw,n=++T_.wv,ry=k=>Math.max(0,Math.min(H-1,hy+RI(-k,k)));
+for(let i=0;i<3;i++){const q=pass('inf',0,ry(5));mkA('inf',q[0],q[1])}const q=pass('arm',0,ry(4));mkA('arm',q[0],q[1]);if(n%2)mkA('uh',-2,RI(1,H-2));
+say('지휘부',P(['미 제1기갑 사단 선봉 진입!','해병 전투단 상륙 완료, 전선 확대!','아파치 편대 전개, 적 방공망 제압 중!','후속 보병 대대 투입! 적 전선 붕괴 중!']),'h')}
+function stepA(a,dt){const d0=USP[a.t],dx=a.dx-a.x,dy=a.dy-a.y,d=Math.hypot(dx,dy);if(d<.15)return;const s=Math.min(d,d0.sp*dt);if(d0.fly){a.x+=dx/d*s;a.y+=dy/d*s;return}
+const ct=a.t=='arm'?'arm':'inf';for(const[p,q]of[[dx/d,dy/d],[Math.sign(dx),0],[0,Math.sign(dy)]]){const nx=a.x+p*s,ny=a.y+q*s,i=Math.round(nx),j=Math.round(ny);if(i>=0&&j>=0&&i<W&&j<H&&cost(ct,i,j)<99){a.x=nx;a.y=ny;return}}}
+function twStep(dt){const T_=G.tw,bn=$('twb'),base=PT[3];T_.t+=dt;
+if(T_.d>0){T_.d-=dt;bn.hidden=false;bn.textContent='미군 전면전 개입까지 '+Math.ceil(Math.max(0,T_.d))+'…';if(T_.d>0)return;say('지휘부','미군 전면 개입 개시! 토마호크 일제 사격!','r');E.forEach(e=>{if(e.hp>0&&(e.t=='aa'||rnd()<.25))G.st.push({x:e.x,y:e.y,t:2+rnd()*3,us:1})})}
+vg.forEach(r=>r.fill(1));ex.forEach(r=>r.fill(1));E.forEach(e=>{if(e.hp>0){e.seen=G.t;e.lx=e.x;e.ly=e.y}});
+T_.nx-=dt;if(T_.nx<=0&&T_.wv<8){T_.nx=4.5;spawnWave()}
+T_.ac-=dt;if(T_.ac<=0&&T_.t>5){T_.ac=6;const ts=E.filter(e=>e.hp>0&&e.t!='aa');if(ts.length){const e=P(ts);G.sup2.push({k:'a10',us:1,x:e.x,y:e.y,ph:0,t:0,eta:2.5,A:[e.x-3.5,e.y],B:[e.x+3.5,e.y],an:0})}}
+G.A.forEach(a=>{if(a.hp<=0)return;const d0=USP[a.t];a.rt-=dt;if(a.rt<=0){a.rt=.6+rnd()*.4;let b=null,bd=1e9;E.forEach(e=>{if(e.hp>0&&!a.ign.includes(e)){const d=D(a,e);if(d<bd){bd=d;b=e}}});a.tg=b;if(b&&bd>d0.rg*.8){a.dx=b.x;a.dy=b.y}else if(b){a.dx=a.x;a.dy=a.y}else{a.dx=base.x;a.dy=base.y}}
+a.sk-=dt;if(a.sk<=0){a.sk=2.5;if(a.tg&&D(a,{x:a.sx,y:a.sy})<.25&&D(a,a.tg)>d0.rg)a.ign.push(a.tg);if(a.ign.length>5)a.ign=[];a.sx=a.x;a.sy=a.y}
+stepA(a,dt);const t=a.tg;if(t&&t.hp>0&&D(a,t)<=d0.rg){t.hp-=d0.atk*dt*R(.7,1.3);t.alert=Math.max(t.alert,8)}});
+E.forEach(e=>{if(e.hp<=0)return;const ty=TY[e.t];let b=null,bd=1e9;G.A.forEach(a=>{if(a.hp>0){const d=D(a,e);if(d<bd){bd=d;b=a}}});if(!b)return;if(bd<=ty.rg){b.hp-=ty.atk*dt*R(.7,1.3)*(e.t=='aa'&&b.t=='uh'?4:1);e.alert=Math.max(e.alert,8)}if(bd<8&&e.t!='aa'){e.st='hunt';e.alert=Math.max(e.alert,6);e.dx=b.x;e.dy=b.y}});
+const lv=E.filter(e=>e.hp>0),gd=lv.filter(e=>e.t!='aa'&&D(e,base)<3.2).length,us=G.A.filter(a=>a.hp>0&&a.t!='uh'&&D(a,base)<2.6).length;
+if(!gd&&us){T_.cap+=dt;base.pr=Math.min(1,T_.cap/6)}else T_.cap=Math.max(0,T_.cap-dt*.5);
+bn.hidden=false;bn.textContent='전면전 · 미군 '+G.A.filter(a=>a.hp>0).length+' / 적 '+lv.length;
+if(T_.cap>=6||!lv.length||T_.t>260){if(!G.twEnd){G.twEnd=1;finish(0,'미군 본대가 적 사령부를 점령하며 전면전이 종결되었습니다. 특수작전 목표는 미달성입니다.')}}}
+const _bm=boom;boom=function(s){if(s.us){say('','미군 순항미사일 착탄! '+loc(s),'i');E.forEach(e=>{if(e.hp>0&&D(e,s)<1.8){e.hp-=140;e.alert=Math.max(e.alert,10)}});return}_bm(s)};
+const _fin=finish;finish=function(w,r){if(G.over)return;if(!w&&!G.twEnd){if(G.tw)return;if(/전 병력/.test(r)){startTW('wipe');return}}
+_fin(w,r);if(G.twEnd&&!w){const h=$('end').querySelector('h3');if(h){h.textContent='전면전 종결 · 작전 실패';h.style.color='var(--am)'}}};
+/* ===== 자동 지휘 AI ===== */
+function autoSup(F){if(G.t-(G.aiS||-99)<4||G.appr>0)return;
+const wd=F.filter(u=>u.hp<u.mhp*.45&&!u.fight&&G.t-(u.md||-99)>40)[0];
+if(wd&&!gl('med')&&!tw_('med',wd.x,wd.y)&&!G.sup2.some(s=>s.k=='med')){wd.md=G.t;G.aiS=G.t;launch('med',wd.x,wd.y,wd);lg(wd.cs+' 부상 심각, 후송·보급 헬기 요청.');return}
+let b=null,bs=11;E.forEach(e=>{if(e.hp<=0||G.t-e.seen>1.2)return;const dm=Math.min(...F.map(u=>D(u,e)));if(dm<2.4||dm>9||G.sup2.some(s=>Math.hypot(s.x-e.x,s.y-e.y)<3))return;const sc=e.hp*TY[e.t].atk/100+(e.t=='aa'?8:0)+E.filter(o=>o.hp>0&&D(o,e)<2.5).length*2;if(sc>bs){bs=sc;b=e}});
+if(!b)return;const o=b.t=='arm'?['a10','heli','air','arty']:b.t=='aa'?['air','arty']:['heli','arty','a10','air'];
+for(const k of o){if(gl(k)||tw_(k,b.x,b.y))continue;if(k=='a10'&&line(b.x,b.y).d<1.8)continue;if(k=='arty'&&F.some(u=>D(u,b)<2.8))continue;G.aiS=G.t;launch(k,b.x,b.y);lg(SU[k].n+' 요청 → '+loc(b)+' ('+TY[b.t].n+')');return}}
+function autoStep(dt){
+if(ev){if(ev._a==null)ev._a=G.t+R(2.2,4);else if(G.t>=ev._a){const L=ev.o.map(o=>o[0]),F=FR(),hp=F.reduce((s,u)=>s+u.hp/u.mhp,0)/(F.length||1),pr=[['의무후송'],['사격 통제'],['보급 투하'],['전원 은닉'],['드론 투입',G.dr>0],['항공지원',AIRK.some(k=>!gl(k))],['돌파',hp>.55],['후퇴·은닉'],['절약 사격'],['무시']];let i=0;for(const[l,c]of pr){const j=L.indexOf(l);if(j>=0&&c!==false){i=j;break}}lg('상황 판단 → '+L[i]);pick(i)}}
+G.at=(G.at||0)-dt;if(G.at>0)return;G.at=1.5;const F=FR();if(!F.length)return;
+const un=PT.slice(0,3).filter(p=>!p.own),own=3-un.length,base=PT[3],objs=own>=2||!un.length?[base]:un;
+const tot=U.reduce((s,u)=>s+(u.hp>0?u.hp/u.mhp:0),0)/U.length;
+if(tot<.22&&E.some(e=>e.hp>0&&G.t-e.seen<3&&F.some(u=>D(u,e)<7))){lg('전력 임계! 긴급상황 선포.','r');startTW('emg');return}
+F.forEach(u=>{if(G.t-(u.man||-99)<20||u.retr>0)return;const vis=E.some(e=>e.hp>0&&G.t-e.seen<1.5&&D(e,u)<8),w=G.style=='stealth'?'stealth':G.style=='ast'?'assault':(u.t=='snp'&&vis?'hold':'');if(u.mode!==w)u.mode=w;
+const ob=objs.slice().sort((a,b)=>D(u,a)-D(u,b))[0];if(!u.fight&&!u.path.length&&G.t-(u.ao||-99)>3&&D(u,ob)>1.4){u.ao=G.t;const q=pass(u.t,ob.x,ob.y);order(u,q[0],q[1]);if(G.t-(u.al||-99)>25){u.al=G.t;lg(u.cs+' → '+ob.n+(ob.base?' 진입':' 확보')+' 지시.')}}});
+if(G.dr>0&&!G.dro&&G.t-(G.aiD||-99)>35){const ob=objs[0];G.dr--;G.dro={x:F[0].x,y:F[0].y,t:60,tx:ob.x,ty:ob.y};G.aiD=G.t;lg('드론을 '+ob.n+' 방향으로 투입.')}
+autoSup(F)}
+setInterval(()=>{if(G&&G.auto&&!G.run&&!G.over&&!G.tw){G.ab=(G.ab||0)+1;if(G.ab>=3){G.ab=0;U.forEach(u=>{if(u.inb&&!u.lz)u.lz=pass(u.t,2+RI(0,3),hy+RI(-2,2))});const go=$('go');if(go&&!$('brief').hidden){lg('작전 개시. 자동 지휘 가동.');go.click()}}}},700);
+/* ===== 성향 ===== */
+function rs(){document.querySelectorAll('.stsel button').forEach(b=>b.className=b.dataset.s==G.style?'on':'');const e=$('stdesc');if(e)e.textContent=SD[G.style]}
+function setStyle(s){if(G.style==s)return;G.style=s;G.sdm={stealth:.75,bal:1,ast:1.25}[s];if(G.run){G.appr=12;FR().forEach(u=>{if(u.mode!='hold')u.mode=s=='stealth'?'stealth':s=='ast'?'assault':''});hq('성향 '+SN[s]+' 전환. 지원 승인 재심사 12초.')}rs()}
+function mkSB(){const d=document.createElement('div');d.className='stsel';Object.keys(SN).forEach(k=>{const b=document.createElement('button');b.textContent=SN[k];b.dataset.s=k;b.onclick=()=>setStyle(k);d.appendChild(b)});return d}
+/* 적 전면전(총공세) */
+const _al=alertE;alertE=function(e,u){G.alr=(G.alr||0)+1;_al(e,u)};
+function etwStep(dt){if(!G.run||G.over)return;if(G.tw){$('etw').hidden=true;return}const X=G.etw,b=$('etw'),bs=PT[3];
+if(!X){if((G.etn||0)<2&&G.t>(G.ec||0)&&(G.alr>=30||(G.t>200&&rnd()<dt/80))){G.etw={ph:0,t:15,nx:0};G.alr=0;say('첩보','신호 감청: 적 사령부 총동원령 발령! 약 15초 후 전면 공세 예상!','r')}return}
+X.t-=dt;b.hidden=false;
+if(X.ph==0){b.textContent='적 총공세 개시까지 '+Math.ceil(Math.max(0,X.t))+'초';if(X.t<=0){X.ph=1;X.t=70;say('지휘부','적이 전면 공세로 전환! 거점 수비대까지 전 병력이 몰려온다!','r');const F=FR();E.forEach(e=>{if(e.hp>0&&e.t!='aa'){const f=near(F,e,99)||{x:0,y:hy};e.st='hunt';e.alert=40;e.dx=f.x;e.dy=f.y;e.tw=1}})}return}
+b.textContent='적 총공세 '+Math.ceil(Math.max(0,X.t))+'초 · 적 '+E.filter(e=>e.hp>0&&e.t!='aa').length;
+X.nx-=dt;if(X.nx<=0){X.nx=6;const F=FR(),f=P(F.length?F:[{x:0,y:hy}]);for(let i=0;i<RI(1,2);i++){const e=spawnE(P(['inf','inf','arm','snp','spc']),bs.x-1,bs.y+RI(-2,2),f);e.tw=1}
+E.forEach(e=>{if(e.hp>0&&e.tw&&e.t!='aa'){const f2=near(F,e,99)||{x:0,y:hy};e.dx=f2.x;e.dy=f2.y;e.alert=Math.max(e.alert,15);e.st='hunt'}})}
+if(X.t<=0){G.etw=null;G.etn=(G.etn||0)+1;G.ec=G.t+120;b.hidden=true;E.forEach(e=>{e.tw=0});say('지휘부','적 총공세가 한풀 꺾였다. 재정비 기회!','h')}}
+const _cmd=cmd;cmd=function(u,x,y){u.man=G.t;_cmd(u,x,y)};
+const _u5=upd;upd=function(dt){if(G.cd)for(const k in G.cd)G.cd[k]=Math.max(0,G.cd[k]-dt);G.appr=Math.max(0,(G.appr||0)-dt);if(G.style=='ast')AI.nt-=dt*.3;else if(G.style=='stealth')AI.nt+=dt*.2;
+if(G.run&&!G.tw&&G.t>(G.gt=G.gt||50)){G.gt=G.t+R(45,75);const k=P(['a10','heli','arty','air','med']);G[SU[k].s]++;hq(SU[k].n+' 지원 자산 1 추가 배정.')}
+_u5(dt);stepSup(dt);etwStep(dt);if(G.tw)twStep(dt);else if(G.auto&&G.run)autoStep(dt)};
+const _ui5=ui;ui=function(){_ui5();if(!G.sup2||!$('hint'))return;
+document.querySelectorAll('#sp button').forEach(b=>{const k=b.dataset.k,r=G.run?gl(k):'x',on=sup==k,cd=G.cd[k]>0?Math.ceil(G.cd[k])+'s':'',x='<span>'+SU[k].ic+'</span><small>'+(AL[G.style][k]?(cd||stk(k)):'—')+'</small>',c=(r&&!on?'no':'')+(on?' on':'');if(b._h!==x+c){b._h=x+c;b.innerHTML=x;b.className=c;b.title=SU[k].n}});
+const ht=$('hint'),pd=G.sup2.filter(s=>s.ph==0).map(s=>SU[s.k].n+' '+Math.ceil(s.eta)+'초').join(' · ');ht.hidden=!sup&&!pd;ht.textContent=sup?SU[sup].n+' — '+(sup=='med'?'구조할 부대':'목표 지점')+'를 누르세요 (같은 버튼으로 취소)':'지원 도착: '+pd;
+const a=$('bauto');a.className=G.auto?'on':'';a.textContent='자동 '+(G.auto?'ON':'OFF');$('stbA').textContent=G.auto?'AUTO':'';if(!G.tw)$('twb').hidden=true};
+/* ===== 그리기 ===== */
+const P_=(x,y)=>[(x+.5)*CS,(y+.5)*CS],lab=()=>{};
+function heli(x,y,a,c){g.save();g.translate(x,y);g.rotate(a);g.fillStyle='rgba(0,0,0,.4)';g.beginPath();g.ellipse(7,10,15,6,0,0,6.3);g.fill();g.fillStyle=c;g.beginPath();g.ellipse(0,0,12,5,0,0,6.3);g.fill();g.fillRect(-26,-1.5,16,3);g.fillRect(-27,-5,3,8);g.strokeStyle='rgba(255,255,255,.85)';g.lineWidth=2;g.rotate(T*18);g.beginPath();g.moveTo(-20,0);g.lineTo(20,0);g.moveTo(0,-20);g.lineTo(0,20);g.stroke();g.restore();g.lineWidth=1}
+window.drawFX=function(){if(!G.sup2)return;g.textAlign='center';g.textBaseline='middle';
+G.sup2.forEach(s=>{const[X,Y]=P_(s.x,s.y);g.strokeStyle='#fff';
+if(s.k=='a10'){const[ax,ay]=P_(s.A[0],s.A[1]),[bx,by]=P_(s.B[0],s.B[1]);
+if(s.ph==0){g.setLineDash([8,6]);g.beginPath();g.moveTo(ax,ay);g.lineTo(bx,by);g.stroke();g.setLineDash([]);lab((s.us?'US ':'')+'A-10 '+Math.ceil(s.eta)+'s',X,Y-24)}
+else{const p=Math.min(1,s.t/3.2),px=ax+(bx-ax)*p,py=ay+(by-ay)*p,c=Math.cos(s.an),n=Math.sin(s.an);g.save();g.translate(px,py);g.rotate(s.an);g.fillStyle='rgba(0,0,0,.4)';g.fillRect(-14,-1,34,8);g.fillStyle='#fff';g.fillRect(-18,-3,36,6);g.fillRect(-4,-17,8,34);g.fillRect(-18,-8,4,16);g.restore();
+g.strokeStyle='rgba(255,255,255,.9)';for(let i=0;i<7;i++){const q=Math.random()*1.3*CS;g.beginPath();g.moveTo(px+c*30,py+n*30);g.lineTo(px+c*(30+q)+Math.random()*10-5,py+n*(30+q)+Math.random()*10-5);g.stroke()}g.fillStyle='#fff';for(let i=0;i<6;i++)g.fillRect(px+c*50+Math.random()*50-25,py+n*50+Math.random()*50-25,4,4)}}
+else if(s.k=='arty'&&s.ph==0){g.beginPath();g.arc(X,Y,s.sp*CS,0,6.3);g.stroke();lab('ARTY '+Math.ceil(s.eta)+'s',X,Y-s.sp*CS-10)}
+else if(s.k=='heli'){if(s.ph==0){g.setLineDash([6,6]);g.beginPath();g.arc(X,Y,4.5*CS,0,6.3);g.stroke();g.setLineDash([]);lab('AH-64 '+Math.ceil(s.eta)+'s',X,Y-4.5*CS-8)}
+else{const w=T*.9,hx=X+Math.cos(w)*1.5*CS,hq_=Y+Math.sin(w)*1.5*CS;heli(hx,hq_,w+1.57,'#fff');if(s.fl>0&&s.tg){const[tx,ty]=P_(s.tg.x,s.tg.y);g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.moveTo(hx,hq_);g.lineTo(tx,ty);g.stroke();g.lineWidth=1;g.fillStyle='#fff';g.fillRect(tx-5,ty-5,10,10)}lab('AH-64',hx,hq_-26)}}
+else if(s.k=='med'&&s.ph==0){g.setLineDash([4,4]);g.beginPath();g.arc(X,Y,.8*CS,0,6.3);g.stroke();g.setLineDash([]);lab('MEDEVAC '+Math.ceil(s.eta)+'s',X,Y-.8*CS-8)}});
+if(G.tw)G.A.forEach(a=>{if(a.hp<=0)return;const[X,Y]=P_(a.x,a.y),fr=a.tg&&D(a,a.tg)<USP[a.t].rg;if(a.t=='uh'){heli(X,Y,a.tg?Math.atan2(a.tg.y-a.y,a.tg.x-a.x):0,'#9dff9d');if(fr){const[tx,ty]=P_(a.tg.x,a.tg.y);g.strokeStyle='#fff';g.beginPath();g.moveTo(X,Y);g.lineTo(tx,ty);g.stroke()}}else{sq(a,a.tg,!!fr,1);brk(X,Y,22,'#9dff9d')}
+lab(USP[a.t].n,X,Y-32,'#9dff9d');g.fillStyle='#022';g.fillRect(X-14,Y+24,28,3);g.fillStyle='#9dff9d';g.fillRect(X-14,Y+24,28*Math.max(0,a.hp/a.mhp),3)})};
+/* ===== UI / 초기화 ===== */
+const st5=document.createElement('style');st5.textContent='#ba{display:none}#sp{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:2px 0}#sp button{width:auto;height:38px;padding:0;margin:0;background:rgba(10,20,14,.78);font-size:17px;line-height:1}#sp small{display:block;font-size:10px;color:var(--am)}#sp button.no{opacity:.4}#sp button.on{border-color:var(--am);background:#4a3a14}#stb{display:flex;flex-wrap:wrap;gap:3px;align-items:center;font-size:11px;color:var(--gr)}.stsel{display:flex;gap:3px;flex-wrap:wrap}.stsel button{height:26px;padding:0 6px;font-size:11px;margin:0;background:rgba(10,20,14,.78)}#hint{background:rgba(60,45,10,.9);border:1px solid var(--am);color:var(--am);padding:3px 9px;border-radius:5px;font-size:12px;white-space:nowrap;pointer-events:none}#twb{background:rgba(120,0,0,.88);border:1px solid #ff6b5b;color:#fff;padding:4px 10px;border-radius:5px;font-weight:700;font-size:12px;white-space:nowrap;animation:bl 1s infinite alternate}@keyframes bl{from{opacity:1}to{opacity:.5}}#etw{background:rgba(110,60,0,.9);border:1px solid var(--am);color:#fff;padding:3px 10px;border-radius:5px;font-weight:700;font-size:12px;white-space:nowrap;animation:bl .6s infinite alternate}#fl{position:absolute;inset:0;z-index:7;background:#f33;opacity:0;pointer-events:none}#fl.go{animation:fl 1.2s}@keyframes fl{0%{opacity:.7}100%{opacity:0}}#xc{display:grid;grid-template-columns:1fr;gap:3px;padding:4px}#xc button{margin:0;padding:8px 2px;font-size:13px}#bemg{background:#5a1a16;border-color:var(--rd);font-weight:700}#bemg.arm{background:#b02a20;animation:bl .4s infinite alternate}#brief #go{position:sticky;bottom:0}#rp #brief,#rp #ev,#rp #end,#rp #mini{position:static;left:auto;right:auto;top:auto;bottom:auto;width:auto;margin:3px 2px;font-size:11.5px;flex:none;pointer-events:auto}#rp #brief{flex:1 1 auto;min-height:0;max-height:none;overflow:auto}#rp #ev,#rp #end{max-height:45%;overflow:auto}#rp #log{flex:1 1 60px}#stat{padding:0 2px}#hint,#twb,#etw{white-space:normal!important;margin:2px 0;font-size:11px!important;animation:none}';document.head.appendChild(st5);
+const _i5=init;init=function(){_i5();Object.assign(G,{style:'bal',sdm:1,cd:{air:0,a10:0,heli:0,arty:0,med:0},a10:RI(1,2),ah:RI(1,2),ar:RI(2,3),md:RI(1,2),sup2:[],A:[],tw:null,auto:autoPref,appr:0});armE=0;
+const mw=$('mw');
+if(!$('stb')){const mk=(t,id)=>{const d=document.createElement('div');d.id=id;if(t)d.hidden=true;mw.appendChild(d);return d};const sb=mk(0,'stb');sb.appendChild(mkSB());const sa=document.createElement('span');sa.id='stbA';sb.appendChild(sa);mk(1,'hint');mk(1,'twb');mk(1,'etw');
+const sp=mk(0,'sp');Object.keys(SU).forEach(k=>{const b=document.createElement('button');b.dataset.k=k;b.onclick=()=>{const r=gl(k);if(r){hq(r);return}sup=sup==k?null:k;ui()};sp.appendChild(b)});
+const xc=document.createElement('div');xc.id='xc';xc.innerHTML='<button id="bauto">자동 OFF</button><button id="bemg">긴급상황</button>';$('lp').appendChild(xc);xc.insertBefore($('stb'),xc.firstChild);$('ba').parentNode.after($('sp'));const stt=document.createElement('div');stt.id='stat';stt.append($('hint'),$('twb'),$('etw'));$('sp').after(stt);$('stat').after($('brief'),$('ev'),$('end'));$('sit').before($('mini'));
+$('bauto').onclick=()=>{autoPref=autoPref?0:1;G.auto=autoPref;lg(G.auto?'자동 지휘 활성. 수동 명령한 부대는 20초간 직접 통제.':'자동 지휘 해제.')};
+$('bemg').onclick=()=>{if(!G.run||G.over||G.tw)return;const b=$('bemg');if(!armE){armE=1;b.textContent='한 번 더!';b.classList.add('arm');setTimeout(()=>{armE=0;b.textContent='긴급상황';b.classList.remove('arm')},3000);return}armE=0;b.textContent='긴급상황';b.classList.remove('arm');startTW('emg')}}
+$('twb').hidden=true;$('etw').hidden=true;$('hint').hidden=true;G.alr=0;G.etw=null;G.etn=0;G.ec=0;Object.assign(cam,{mz:2,mx:5,my:hy,cx:5,cy:hy,z:2,f:0});
+const br=$('brief'),d=document.createElement('div');d.innerHTML='<b>작전 성향</b> · 지원: A-10 ×'+G.a10+' · 공격헬기 ×'+G.ah+' · 포병 ×'+G.ar+' · 후송 ×'+G.md+'<br>';d.appendChild(mkSB());const ds=document.createElement('div');ds.id='stdesc';ds.style.cssText='margin:3px 0;color:var(--am)';d.appendChild(ds);const n=document.createElement('div');n.style.cssText='color:var(--dm);font-size:11px';n.textContent='안개: A-10 불가 · 대공진지 5칸 내: A-10·헬기 불가 · 민간피해 2건: 화력 승인 거부 · 전멸/긴급상황: 미군 전면전';d.appendChild(n);br.insertBefore(d,$('go'));rs()};
+})();
+
+/* ===== v5: 폰 가로 화면 레이아웃 정리 (지도조작 분리·여백 확보) ===== */
+(function(){
+const s=document.createElement('style');s.textContent=`
+[hidden]{display:none!important}
+html,body{height:100dvh}
+button{-webkit-tap-highlight-color:transparent;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#app{height:100%;grid-template-columns:clamp(104px,15vw,132px) minmax(0,1fr) clamp(116px,17vw,148px);padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+#hud{padding:4px 10px;font-size:11.5px;gap:2px 14px;overflow-x:auto;scrollbar-width:none;align-items:center}#hud::-webkit-scrollbar{display:none}
+#hud span{flex:none}
+#lp,#rp{padding:5px;gap:5px;background:#080c0a}
+#lp{overflow:hidden}
+#app #lp #chips{flex:1 1 0;min-height:0;overflow-y:auto;gap:4px;padding:0}
+#app #lp .chip{margin:0;padding:5px 7px;min-height:40px;font-size:11px;line-height:1.3;border-radius:6px}
+#cmds{flex:none;padding:0;gap:4px}
+#cmds button{min-height:38px;padding:6px 2px;font-size:12.5px;border-radius:6px}
+#cmds button:last-child{grid-column:1/-1}
+#rp{overflow-y:auto;overscroll-behavior:contain}
+#rp>*{flex:none}
+#mc{order:1;display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+#mc button{height:38px;margin:0;padding:0;font-size:16px;border-radius:6px;background:#16241c}
+#mc #bc{grid-column:1/-1;height:34px;font-size:12px}
+#app #rp #bar{order:2;display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0;overflow:visible}
+#app #rp #bar button{height:36px;margin:0;padding:0 2px;font-size:12px;border-radius:6px;white-space:nowrap;overflow:hidden}
+#rp #sp{order:3;grid-template-columns:repeat(3,1fr);gap:4px;padding:0}
+#rp #sp button{height:42px;border-radius:6px}
+#bset{order:4;height:34px;margin:0;font-size:12px;border-radius:6px;background:#101a14}
+#xc{order:5;display:none;flex-wrap:wrap;gap:4px;padding:6px;border:1px solid var(--ln);border-radius:6px}
+#xc.open{display:flex}
+#xc button{flex:1 1 40%;min-height:34px;margin:0;font-size:11.5px;border-radius:6px}
+#xc #stb{flex:1 1 100%}
+.stsel{display:flex;gap:4px;width:100%}.stsel button{flex:1;min-height:34px;margin:0;font-size:11.5px;border-radius:6px}
+#app #rp #log{order:9;flex:1 0 88px;min-height:88px;padding:6px 8px;border-radius:6px;font-size:11.5px}
+#sit,#mini{display:none!important}
+#stat{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:4;display:flex;flex-direction:column;align-items:center;gap:4px;max-width:70%;pointer-events:none;padding:0}
+#app #mw #brief{left:8px;top:8px;right:auto;bottom:auto;width:min(440px,64%);max-height:calc(100% - 16px);overflow:auto;padding:10px 12px;font-size:12.5px;line-height:1.55;background:rgba(8,14,11,.95);border-radius:8px;z-index:5}
+#brief .bh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+#brief .bt{margin:0;padding:5px 11px;font-size:11.5px}
+#brief.min .bb{display:none}
+#brief #go{display:block;width:100%;min-height:42px;margin:8px 0 0;font-size:14px}
+#brief.min #go{margin-top:0}
+#app #mw #ev{left:8px;right:8px;bottom:8px;top:auto;padding:10px 12px;font-size:13px;line-height:1.5;display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-radius:8px;z-index:5}
+#ev p{flex:1 1 100%;margin:0}
+#ev button{flex:1 1 0;min-height:40px;margin:0;font-size:13px}
+#ev #tb{flex:1 1 100%}
+#app #mw #end{left:50%;right:auto;top:50%;bottom:auto;transform:translate(-50%,-50%);width:min(380px,88%);padding:16px;font-size:14px;line-height:1.7;border-radius:10px;z-index:6}
+#end .go{min-height:42px;margin-top:8px}
+`;document.head.appendChild(s);
+const _iF=init;init=function(){_iF();
+const mw=$('mw'),rp=$('rp');
+if(!$('mc')){
+const mc=document.createElement('div');mc.id='mc';const zm=$('zm');
+while(zm.firstChild)mc.appendChild(zm.firstChild);zm.remove();mc.children[2].id='bcam';rp.prepend(mc);
+const bs=document.createElement('button');bs.id='bset';bs.textContent='작전 설정 ▾';
+bs.onclick=()=>{const o=$('xc').classList.toggle('open');bs.textContent='작전 설정 '+(o?'▴':'▾')};
+rp.append(bs,$('xc'))}
+['stat','brief','ev','end'].forEach(i=>mw.appendChild($(i)));
+[...$('bar').children].forEach(b=>{if(b.textContent=='추적')b.remove()});
+const br=$('brief'),go=$('go');br.classList.remove('min');
+if(go&&!br.querySelector('.bb')){const bb=document.createElement('div');bb.className='bb';while(br.firstChild&&br.firstChild!==go)bb.appendChild(br.firstChild);
+const hd=document.createElement('div');hd.className='bh';hd.innerHTML='<b>작전 브리핑</b><button class="bt">접기 ▾</button>';
+const bt=hd.lastChild;bt.onclick=()=>{const m=br.classList.toggle('min');bt.textContent=m?'펼치기 ▴':'접기 ▾'};br.prepend(hd,bb)}};
+const _uF=ui;ui=function(){_uF();const h=$('hud');if(h&&G){const t=Math.min(6,G.thr||1);h.insertAdjacentHTML('beforeend','<span>위협 <b>'+'▮'.repeat(t)+'▯'.repeat(6-t)+'</b></span>')}const c=$('bcam');if(c)c.className=cam.f?'on':''};
+})();
+
+/* ===== v6: 전쟁 발발·지도 해금·증원·생존 인원 ===== */
+(function(){
+const s=document.createElement('style');s.textContent=`
+.mb{font-size:10.5px;color:var(--gr);margin-top:2px}.mb.lo{color:var(--rd)}
+#wb{position:absolute;left:50%;top:26%;transform:translate(-50%,-50%);z-index:8;pointer-events:none;text-align:center;padding:12px 22px;border-radius:8px;background:rgba(0,0,0,.8);border:2px solid var(--rd);font-size:20px;font-weight:700;line-height:1.5;opacity:0;white-space:nowrap}
+#wb small{font-size:12px;font-weight:400;color:var(--tx)}
+#wb.show{animation:wbk 3.8s forwards}@keyframes wbk{0%{opacity:0}8%{opacity:1}80%{opacity:1}100%{opacity:0}}
+#brf{order:4;height:36px;margin:0;font-size:12.5px;border-radius:6px}#brf.no{opacity:.5}
+#bset{order:5}#xc{order:6}
+`;document.head.appendChild(s);
+const UN={inf:5,arm:2,uh:1},al=(h,m,n)=>h>0?Math.max(1,Math.min(n,Math.ceil(h/m*n))):0,alive=()=>U.filter(u=>u.hp>0).length;
+function bn(t,c){const w=$('wb');w.innerHTML=t;w.style.borderColor=c||'#ff6b5b';w.classList.remove('show');void w.offsetWidth;w.classList.add('show')}
+function flash(){const f=$('fl');f.classList.remove('go');void f.offsetWidth;f.classList.add('go')}
+function mkSq(g){const t=P(['inf','inf','arm','snp','spc','rec']),ins=g||t=='arm'?'ground':P(['heli','para','heli']),used=U.map(u=>u.cs),cs=NATO.concat(['호텔','인디아','줄리엣','킬로']).find(n=>!used.includes(n))||'R'+(U.length+1);
+const f=U[sel]&&U[sel].hp>0&&!U[sel].inb?U[sel]:{x:3,y:hy},lz=pass(t,f.x+RI(-2,2),f.y+RI(-2,2));
+const u={cs,t,ins,x:.5,y:hy,hp:TY[t].hp,mhp:TY[t].hp,mode:'',path:[],am:100,inb:ins!='ground',eta:R(12,20),lz:ins=='ground'?null:lz,stun:0,roe:0,ld:-99,w:0};
+if(!u.inb)[u.x,u.y]=pass(t,.5,hy+RI(-2,2));
+const i=U.findIndex(o=>o.hp<=0);if(i>=0){u.el=U[i].el;u.mb=U[i].mb;U[i]=u}else{U.push(u);addChip(u,U.length-1)}return u}
+function reinf(auto){if(G.over)return;if(!G.run)return hq('작전 개시 후 증원 요청이 가능하다.');if(G.rfc>0)return hq('증원 대기 '+Math.ceil(G.rfc)+'초.');if(G.rf<=0)return hq('가용 증원 분대가 없다.');
+if(alive()>=8)return hq('전장 운용 한계: 생존 분대는 최대 8개.');
+const u=mkSq(0);G.rf--;G.rfc=35;hq((auto?'[자동] ':'')+'증원 승인: '+u.cs+' 분대('+TY[u.t].n+', '+INS[u.ins]+') '+(u.inb?(u.eta|0)+'초 후 도착.':'합류.'));ui()}
+function popE(k){const b=PT[3];PT.slice(0,3).forEach(p=>{for(let i=RI(1,3)+k;i--;)spawnE(P(['inf','inf','snp','arm']),p.x+R(-1,1),p.y+R(-1,1))});
+for(let i=RI(3,5)+k;i--;)spawnE(P(['inf','inf','arm','snp']),b.x+R(-1.5,1),b.y+R(-2,2));spawnE('aa',b.x-1,b.y+RI(-2,2));
+for(let i=RI(2,4);i--;)spawnE('aa',R(10,29),R(1,H-2));for(let i=RI(5,8)+k;i--;)spawnE(P(['inf','inf','rec','snp']),R(6,29),R(1,H-2))}
+function startWar(){if(G.tw||G.over||!G.run)return;const b=$('bemg');b.click();if(!G.tw)b.click();if(!G.tw){G.wn=15;return}
+G.warMode=1;flash();bn('전쟁 발발<br><small>전장이 전역으로 확장 — 양군 전면전</small>');
+say('첩보','적이 전면전을 선포했다! 전 전선에서 대규모 교전이 시작됐다!','r');
+const bs=PT[3],n=8+3*G.sector;for(let i=0;i<n;i++)spawnE(P(['inf','inf','arm','snp','spc']),bs.x-1,bs.y+RI(-3,3),{x:3,y:hy});
+cam.f=0;cam.mz=1;cam.mx=W/2;cam.my=H/2}
+function expand(){const n=(G.sector||1)+1;G.sector=n;G.tw=null;G.twEnd=0;G.A=[];G.warMode=0;G.etw=null;ev=null;['ev','etw','twb'].forEach(i=>$(i).hidden=true);
+genMap();E=[];BD.length=0;G.st=[];G.sup2=[];G.dro=null;G.dv=0;sup=null;ex.forEach(r=>r.fill(0));vg.forEach(r=>r.fill(0));popE(n-1);
+AI={style:P(['agg','def','dec']),res:RI(3,6),nt:R(15,30),tick:0};window.thinE&&window.thinE();
+G.t=Math.max(0,G.t-500);G.es=Math.floor(G.t/90);G.hq=100;G.civ=0;G.jam=0;G.lr=G.hw=G.aiS=G.aiD=-99;G.ec=0;G.etn=0;G.alr=0;G.sn=R(25,40);G.gt=G.t+60;G.at=0;
+G.a10++;G.ah++;G.ar++;G.md++;G.air++;G.dr++;G.rf+=2;G.rfc=0;G.wn=n<3&&rnd()<.6?R(110,230):1e9;
+U.forEach((u,i)=>{if(u.hp<=0)return;u.inb=false;u.path=[];u.obj=null;u.dest=null;u.retr=0;u.fight=false;u.stun=0;u.roe=0;u.mode='';u.w=0;u.am=100;u.hp=Math.min(u.mhp,u.hp+u.mhp*.4);u.ld=u.md=u.man=u.al=u.ao=-99;u.s=null;u.x=.5+rnd();u.y=Math.max(0,Math.min(H-1,hy+i%5-2));[u.x,u.y]=pass(u.t,u.x,u.y)});
+mkSq(1);mkSq(1);if(!U[sel]||U[sel].hp<=0)sel=Math.max(0,U.findIndex(u=>u.hp>0));
+genCover();bake();Object.assign(cam,{mz:2,mx:5,my:hy,cx:5,cy:hy,z:2,f:0});flash();
+bn('지도 해금<br><small>제'+n+'작전구역 개방 · 새 목표를 확보하라</small>','#7be08c');
+hq('적 사령부 점령 확인. 전장이 확장되었다. 제'+n+'작전구역 진입, 증원 2개 분대와 지원 자산이 추가되었다.')}
+const _fW=finish;finish=function(w,r){if(G.over)return;if(G.warMode&&G.tw&&(w||G.twEnd)){expand();return}_fW(w,r)};
+const _uH=upd;upd=function(dt){if(G.run&&!G.over){G.rfc=Math.max(0,(G.rfc||0)-dt);G.rn=(G.rn==null?150:G.rn)-dt;if(G.rn<=0){G.rn=140;G.rf++;hq('증원 가능 분대 1개 추가 승인.')}
+if(G.wn!=null){G.wn-=dt;if(G.wn<=0){if(G.tw)G.wn=30;else{G.wn=1e9;startWar()}}}
+if(G.auto&&!G.tw&&G.rf>0&&G.rfc<=0&&alive()<3)reinf(1)}_uH(dt)};
+const _iH=init;init=function(){_iH();Object.assign(G,{sector:1,rf:2,rfc:0,rn:150,warMode:0,wn:rnd()<.7?R(100,230):1e9});
+const mw=$('mw');if(!$('wb')){const f=document.createElement('div');f.id='fl';const w=document.createElement('div');w.id='wb';mw.append(f,w);
+const r=document.createElement('button');r.id='brf';r.onclick=()=>reinf();$('rp').insertBefore(r,$('bset'))}};
+const _uG=ui;ui=function(){_uG();if(!G||!U)return;let a=0,b=0,c=0,d=0;
+U.forEach(u=>{const n=NS[u.t]||1,k=al(u.hp,u.mhp,n);a+=k;b+=n;if(u.el){if(!u.mb){u.mb=document.createElement('div');u.mb.className='mb';u.el.insertBefore(u.mb,u.el.lastChild)}
+const t=(u.hp>0?'인원 ':'전사 ')+k+'/'+n;if(u.mb._t!==t){u.mb._t=t;u.mb.textContent=t;u.mb.className='mb'+(u.hp<=0||k<=n/2?' lo':'')}}});
+E.forEach(e=>{const n=NS[e.t]||1;c+=al(e.hp,e.mhp,n);d+=n});
+let x='<span>구역 <b>'+(G.sector||1)+'</b></span><span>아군 <b>'+a+'</b>/'+b+'</span><span>적 <b>'+c+'</b>/'+d+'</span>';
+if(G.tw&&G.A){let p=0,q=0;G.A.forEach(o=>{const n=UN[o.t]||1;p+=al(o.hp,o.mhp,n);q+=n});x+='<span>미군 <b>'+p+'</b>/'+q+'</span>'}
+$('hud').insertAdjacentHTML('beforeend',x);
+const r=$('brf');if(r){const t='증원 요청 '+G.rf+(G.rfc>0?' · '+Math.ceil(G.rfc)+'s':'');if(r._t!==t){r._t=t;r.textContent=t}r.className=G.run&&G.rf>0&&!(G.rfc>0)?'go':'no'}};
+})();
+
+/* ===== v7: 터미널 스타일 (정리판, 이모지 없음) ===== */
+(function(){
+const s=document.createElement('style');s.textContent=`
+:root{--gr:#33ff66;--tx:#9dffb4;--ln:#1f8f4a;--mono:"Courier New",ui-monospace,Menlo,Consolas,monospace}
+html,body{background:#000}
+#app,#app button,#app .chip,#brief,#ev,#end,#wb{font-family:var(--mono)!important}
+#app{color:#9dffb4}
+#app #hud,#app #lp,#app #rp{background:#020a05!important;border-color:#1f8f4a!important}
+#hud{border-bottom:1px solid #1f8f4a}#hud b{color:#33ff66}
+#lp::before,#rp::before{display:block;flex:none;background:#0d3a1e;color:#33ff66;font-size:11px;letter-spacing:1px;padding:4px 6px;border:1px solid #1f8f4a;white-space:nowrap;overflow:hidden}
+#lp::before{content:'부대 현황'}#rp::before{content:'작전 통제';order:0;position:sticky;top:-5px;z-index:2}
+#app button{background:rgba(6,30,14,.85)!important;color:#7dff9e!important;border:1px solid #1f8f4a!important;border-radius:2px!important}
+#app button.on,#app button:active{background:#33ff66!important;color:#02140a!important}
+#app button.go{background:#1fd35a!important;color:#02140a!important;font-weight:700}
+#app button.no{opacity:.45}
+#app #bemg{border-color:#ff3b3b!important;color:#ff6b6b!important}
+#mc button{font-size:12.5px!important}
+#sp button span{font-size:12.5px!important;font-weight:700;line-height:1.2}
+#app .chip{border-radius:2px!important;box-shadow:inset 2px 0 0 #33ff66}
+#app .chip.sel{box-shadow:inset 2px 0 0 #33ff66,0 0 8px rgba(51,255,102,.5)}
+#mw{background:#000;border:1px solid #1f8f4a}
+#app #rp #log{background:#010603!important;border:1px solid #1f8f4a!important;border-radius:2px!important;color:#9dffb4}
+#log>*::before{content:'> ';color:#33ff66}
+#app #mw #brief,#app #mw #ev,#app #mw #end{background:rgba(2,12,6,.96)!important;border:1px solid #33ff66!important;border-radius:2px!important;color:#9dffb4}
+#brief .bh{background:#0d3a1e;margin:-10px -12px 8px;padding:5px 12px;color:#33ff66;letter-spacing:1px}
+#wb{background:rgba(0,10,4,.9)!important;color:#33ff66;letter-spacing:2px}
+#crt{position:fixed;inset:0;z-index:90;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.12) 0 1px,transparent 1px 3px),radial-gradient(ellipse at center,transparent 70%,rgba(0,0,0,.4) 100%)}
+`;document.head.appendChild(s);
+const c=document.createElement('div');c.id='crt';document.body.appendChild(c);
+})();
+
+/* ===== v8: 출정 전 편성 · 난이도 조정 ===== */
+(function(){
+TY.hvy={n:'중화기',c:'중',hp:90,atk:17,rg:4.4,sp:.45,vis:4};NS.hvy=3;
+const KD=[
+{id:'rec',l:'정찰',t:'rec',ins:'ground',c:1,d:'시야 6 · 빠름 · 화력 약함'},
+{id:'inf',l:'보병',t:'inf',ins:'ground',c:2,pw:1.25,d:'화력 +25% · 범용 균형형'},
+{id:'snp',l:'저격',t:'snp',ins:'ground',c:2,pw:1.25,d:'화력 +25% · 사거리 6 · 은밀 선제사격 4배'},
+{id:'hvy',l:'중화기',t:'hvy',ins:'ground',c:3,d:'고화력 · 기갑에 추가피해 · 느림'},
+{id:'spc',l:'특수',t:'spc',ins:'ground',c:3,pw:1.4,d:'화력 +40% · 이동 빠름 · 시야 넓음'},
+{id:'arm',l:'기갑',t:'arm',ins:'ground',c:4,d:'체력 200 · 화력 16 · 지형 제약'},
+{id:'para',l:'공수',t:'inf',ins:'para',c:2,pw:1.25,d:'화력 +25% · 강하 8~14초 · 착지 분산 · 대공 위험'},
+{id:'heli',l:'헬기강습',t:'inf',ins:'heli',c:3,hpm:1.25,pw:1.25,d:'체력·화력 +25% · 15~25초 · 정밀 착륙'}];
+const SPD=[
+{id:'air',l:'정밀폭격',c:1,k:'air'},{id:'ar',l:'포병',c:1,k:'ar'},{id:'md',l:'후송',c:1,k:'md'},{id:'dr',l:'드론',c:1,k:'dr'},
+{id:'ah',l:'공격헬기',c:2,k:'ah'},{id:'a10',l:'A-10',c:2,k:'a10'}];
+const DF={
+easy:{l:'쉬움',ed:.65,fd:1.2,en:.6,res:.6,hp:1.3,rg:.004,d:'적 화력 -35% · 병력 60% · 증원 느림 · 아군 체력 +30%'},
+nor:{l:'보통',ed:.85,fd:1.08,en:.85,res:.85,hp:1.1,rg:.0018,d:'적 화력 -15% · 병력 85% · 증원 다소 느림 · 아군 체력 +10%'},
+hard:{l:'어려움',ed:1,fd:1,en:1,res:1,hp:1,rg:0,d:'원본 수치 (편성만 직접 선택)'}};
+const PRE={
+bal:{l:'균형',sq:['rec','inf','snp','hvy','arm'],sp:['ah','ar','md','air']},
+stl:{l:'은밀침투',sq:['rec','snp','snp','spc','inf','inf'],sp:['md','dr','air','ar']},
+fire:{l:'화력돌파',sq:['rec','hvy','arm','arm'],sp:['ah','a10','md']},
+air:{l:'공중기동',sq:['rec','heli','heli','para','snp'],sp:['ah','ar','md','air']}};
+const MAXSQ=6,BUD=12,SBUD=5;
+const TM={d:null,sq:PRE.bal.sq.slice(),sp:PRE.bal.sp.slice()};
+window.__TM=TM;window.__DF=DF;
+const kd=id=>KD.find(k=>k.id==id),sd_=id=>SPD.find(k=>k.id==id);
+const sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
+let apSave=0;
+
+const st=document.createElement('style');st.textContent=`
+#tm{position:fixed;inset:0;z-index:100;background:#000;color:#9dffb4;font-family:"Courier New",ui-monospace,Menlo,Consolas,monospace;font-size:12px;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+#tm .th{display:flex;justify-content:space-between;align-items:center;background:#0d3a1e;color:#33ff66;padding:5px 10px;letter-spacing:1px;flex:none;gap:10px}
+#tm .tr1{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:5px 8px;border-bottom:1px solid #1f8f4a;flex:none}
+#tm .tr1 span{color:#7d9a85;font-size:11px;flex:1 1 200px}
+#tm .tcols{flex:1;min-height:0;display:flex;gap:8px;padding:6px 8px;overflow:hidden}
+#tm .tc{flex:1;min-width:0;overflow:auto;overscroll-behavior:contain}
+#tm .ts{color:#33ff66;font-size:11px;margin:2px 0 4px;letter-spacing:1px}
+#tm .tg{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:8px}
+#tm button{font:inherit;background:rgba(6,30,14,.85);color:#7dff9e;border:1px solid #1f8f4a;border-radius:2px;padding:5px 7px;margin:0;text-align:left;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#tm button.on{background:#33ff66;color:#02140a}
+#tm button:disabled{opacity:.35}
+#tm .kb b{display:block}#tm .kb small{display:block;font-size:10px;opacity:.8;line-height:1.25}
+#tm .row{display:flex;justify-content:space-between;align-items:center;border:1px solid #1f8f4a;padding:5px 7px;margin-bottom:3px;background:#020a05;width:100%}
+#tm .row i{color:#ff6b6b;font-style:normal}
+#tm .em{color:#7d9a85;padding:6px 0;font-size:11px}
+#tm .tb{display:flex;gap:4px;flex-wrap:wrap;padding:6px 8px;border-top:1px solid #1f8f4a;flex:none;align-items:center}
+#tm .tb .go{margin-left:auto;background:#1fd35a;color:#02140a;font-weight:700;padding:8px 18px;text-align:center}
+#tm .tw{color:#f2b04a;font-size:11px;flex:1 1 100%}
+`;document.head.appendChild(st);
+
+function tcost(){return sum(TM.sq,i=>kd(i).c)}
+function scost(){return sum(TM.sp,i=>sd_(i).c)}
+function render(){
+ const c=tcost(),s=scost(),t=$('tm');if(!t)return;
+ $('tpt').textContent='병력 '+c+'/'+BUD+'pt · 분대 '+TM.sq.length+'/'+MAXSQ+' · 지원 '+s+'/'+SBUD+'pt';
+ const kb=$('tk');kb.innerHTML='';
+ KD.forEach(k=>{const b=document.createElement('button');b.className='kb';b.innerHTML='<b>'+k.l+' · '+k.c+'pt</b><small>'+k.d+'</small>';
+  b.disabled=TM.sq.length>=MAXSQ||c+k.c>BUD||(k.id=='arm'&&TM.sq.filter(x=>x=='arm').length>=2);
+  b.onclick=()=>{TM.sq.push(k.id);render()};kb.appendChild(b)});
+ const tl=$('tl');tl.innerHTML='';
+ if(!TM.sq.length)tl.innerHTML='<div class="em">편성된 분대가 없습니다. 왼쪽에서 병력을 추가하세요.</div>';
+ TM.sq.forEach((id,i)=>{const k=kd(id),b=document.createElement('button');b.className='row';b.innerHTML='<span>'+(i+1)+'. '+k.l+' <small style="opacity:.7">'+k.c+'pt</small></span><i>제외 ✕</i>';b.onclick=()=>{TM.sq.splice(i,1);render()};tl.appendChild(b)});
+ const sp=$('tsp');sp.innerHTML='';
+ SPD.forEach(k=>{const n=TM.sp.filter(x=>x==k.id).length,b=document.createElement('button');b.className='kb'+(n?' on':'');b.innerHTML='<b>'+k.l+(n?' ×'+n:'')+' · '+k.c+'pt</b>';
+  b.disabled=s+k.c>SBUD&&!n;
+  b.onclick=()=>{if(s+k.c<=SBUD)TM.sp.push(k.id);else{const j=TM.sp.lastIndexOf(k.id);if(j>=0)TM.sp.splice(j,1)}render()};
+  b.oncontextmenu=e=>{e.preventDefault();const j=TM.sp.lastIndexOf(k.id);if(j>=0)TM.sp.splice(j,1);render()};
+  sp.appendChild(b)});
+ const rm=document.createElement('button');rm.textContent='지원 초기화';rm.onclick=()=>{TM.sp=[];render()};rm.style.gridColumn='1/-1';sp.appendChild(rm);
+ const w=[];if(!TM.sq.length)w.push('분대를 1개 이상 편성해야 합니다.');
+ else{if(!TM.sq.includes('rec'))w.push('정찰 없음: 시야 확보가 어렵습니다.');
+  if(TM.sq.includes('arm')&&!TM.sq.includes('hvy')&&!TM.sq.includes('snp'))w.push('');
+  if(TM.sq.some(i=>kd(i).ins!='ground'))w.push('공중 투입 분대는 대공 진지 근처 착륙 시 피해를 입습니다.')}
+ $('tw').textContent=w.filter(Boolean).join(' ');
+ $('tgo').disabled=!TM.sq.length;
+}
+function thin(){const f=G.en==null?1:G.en;if(f<1)E=E.filter(e=>e.t=='aa'||rnd()<f);
+ if(G.resm!=null&&AI)AI.res=Math.max(1,Math.round(AI.res*G.resm))}
+window.thinE=thin;
+
+function deploy(){
+ const bk=TM.d||(()=>{const r=Math.random();return r<.3?'easy':r<.78?'nor':'hard'})(),BB=DF[bk],j=()=>1+(Math.random()-.5)*.16,D={l:BB.l,ed:Math.min(1.05,BB.ed*j()),fd:BB.fd*j(),en:Math.min(1,BB.en*j()),res:Math.min(1.05,BB.res*j()),hp:BB.hp*j(),rg:BB.rg};
+ Object.assign(G,{df:bk,ed:D.ed,fd:D.fd,en:D.en,resm:D.res,rgn:D.rg});
+ thin();
+ const cs=[...NATO].sort(()=>rnd()-.5);
+ U=TM.sq.map((id,i)=>{const k=kd(id),t=k.t,ins=k.ins,hp=Math.round(TY[t].hp*D.hp*(k.hpm||1));
+  return{cs:cs[i],t,ins,x:.5+rnd(),y:Math.max(0,Math.min(H-1,hy+i-2)),hp,mhp:hp,pw:k.pw||1,mode:'',path:[],am:100,inb:ins!='ground',eta:ins=='para'?R(8,14):ins=='heli'?R(15,25):0,lz:null,stun:0,roe:0,ld:-99,w:0}});
+ U.forEach(u=>{if(!u.inb)[u.x,u.y]=pass(u.t,u.x,u.y)});
+ $('chips').innerHTML='';U.forEach((u,i)=>addChip(u,i));sel=0;
+ Object.assign(G,{air:1,dr:1,ar:1,md:1,a10:0,ah:0});
+ TM.sp.forEach(id=>{const k=sd_(id);G[k.k]++});
+ const n=E.filter(e=>e.t!='aa').length,A=G.air,B=G.dr;
+ const br=$('brief');
+ if(br){const wk=document.createTreeWalker(br,NodeFilter.SHOW_TEXT);let x;while(x=wk.nextNode()){let v=x.nodeValue;
+  v=v.replace(/적 추정 \d+~\d+개/,'적 추정 '+Math.max(2,n-RI(1,2))+'~'+(n+RI(1,2))+'개');
+  v=v.replace(/항공지원 \d+ · 드론 \d+/,'항공지원 '+G.air+' · 드론 '+G.dr);
+  v=v.replace(/지원: A-10 ×\d+ · 공격헬기 ×\d+ · 포병 ×\d+ · 후송 ×\d+/,'지원: A-10 ×'+G.a10+' · 공격헬기 ×'+G.ah+' · 포병 ×'+G.ar+' · 후송 ×'+G.md);
+  if(v!==x.nodeValue)x.nodeValue=v}}
+ if(br){const bb=br.querySelector('.bb')||br;if(!bb.querySelector('.tgd')){const d=document.createElement('div');d.className='tgd';d.style.cssText='margin-top:4px;color:#7d9a85;font-size:11px';d.textContent='지형: 건물(밝은 지붕·그림자, 엄폐 최대) · 언덕(등고선, 엄폐·시야 +) · 숲(나무) · 강 · 도로';bb.appendChild(d)}}
+ const t=$('tm');if(t)t.remove();
+ G.auto=apSave;
+ lgo('편성 완료: '+TM.sq.map(i=>kd(i).l).join(' · '));
+ ui();
+}
+function lgo(m){const d=document.createElement('div');d.className='h';d.textContent=m;const l=$('log');if(l){l.appendChild(d);l.scrollTop=1e9}}
+window.__deploy=deploy;
+
+function openTeam(){
+ const old=$('tm');if(old)old.remove();
+ const t=document.createElement('div');t.id='tm';
+ t.innerHTML='<div class="th"><b>출정 전 편성</b><span id="tpt"></span></div>'
+ +'<div class="tcols"><div class="tc"><div class="ts">▶ 병력 선택 (눌러서 추가)</div><div class="tg" id="tk"></div></div>'
+ +'<div class="tc"><div class="ts">▶ 편성표 (눌러서 제외)</div><div id="tl"></div><div class="ts" style="margin-top:8px">▶ 지원 자산 (눌러서 추가/제외)</div><div class="tg" id="tsp"></div></div></div>'
+ +'<div class="tb"><div class="tw" id="tw"></div>'+Object.keys(PRE).map(k=>'<button data-p="'+k+'">'+PRE[k].l+'</button>').join('')+'<button class="go" id="tgo">출정 ▶</button></div>';
+ document.body.appendChild(t);
+ t.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{const p=PRE[b.dataset.p];TM.sq=p.sq.slice();TM.sp=p.sp.slice();render()});
+ $('tgo').onclick=deploy;
+ render();
+}
+
+const _i8=init;
+init=function(){_i8();apSave=G.auto;G.auto=0;openTeam()};
+
+/* 난이도 보정: 야전 회복 · 증원 속도 · 중화기 대전차 */
+const _u8=upd;
+upd=function(dt){
+ _u8(dt);
+ if(!G||!G.run||G.over||G.ed==null)return;
+ const rg=G.rgn||0;
+ U.forEach(u=>{if(u.hp<=0||u.inb)return;
+  if(rg&&!u.fight&&u.hp<u.mhp&&!u.retr)u.hp=Math.min(u.mhp,u.hp+u.mhp*rg*dt);
+  if(u.t=='hvy'&&u.fight){const e=near(E.filter(x=>x.t=='arm'),u,TY.hvy.rg);if(e)e.hp-=11*dt*(G.fd||1)}});
+ if(G.resm!=null&&G.resm<1&&AI)AI.nt+=dt*(1-G.resm);
+};
+const _ui8=ui;
+ui=function(){_ui8()};
+
+const _f8=finish;finish=function(w,r){_f8(w,r);if(G.over&&G.df){const e=$('end');if(e&&!e.hidden&&!e.querySelector('.dfx'))e.insertAdjacentHTML('beforeend','<div class="dfx" style="margin-top:6px;color:#7d9a85;font-size:11px">이번 작전의 실제 난이도: '+DF[G.df].l+'</div>')}};
+
+/* ===== 지형 렌더링: 건물 · 언덕 ===== */
+const _bk=bake;
+bake=function(){_bk();const q=TC.getContext('2d');hillPass(q);bldPass(q)};
+function hillPass(q){
+ const hc=[];for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(m[y][x]==5)hc.push([x,y]);if(!hc.length)return;
+ let f=m.map(r=>r.map(v=>v==5?1:0));
+ for(let it=0;it<2;it++){const n=f.map(r=>r.slice());for(let y=0;y<H;y++)for(let x=0;x<W;x++){let s=0,c=0;for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const a=x+i,b=y+j;if(a>=0&&b>=0&&a<W&&b<H){s+=f[b][a];c++}}n[y][x]=s/c}f=n}
+ const mx=Math.max(...f.flat()),hf=(px,py)=>{const gx=Math.max(0,Math.min(W-1.001,px/CS-.5)),gy=Math.max(0,Math.min(H-1.001,py/CS-.5)),x0=gx|0,y0=gy|0,fx=gx-x0,fy=gy-y0;return((f[y0][x0]*(1-fx)+f[y0][x0+1]*fx)*(1-fy)+(f[y0+1][x0]*(1-fx)+f[y0+1][x0+1]*fx)*fy)/mx};
+ const id=q.getImageData(0,0,W*CS,H*CS),d=id.data,IW=W*CS;
+ hc.forEach(([cx,cy])=>{for(let yy=0;yy<CS;yy++)for(let xx=0;xx<CS;xx++){const px=cx*CS+xx,py=cy*CS+yy,h=hf(px,py),gx=hf(px+5,py)-hf(px-5,py),gy=hf(px,py+5)-hf(px,py-5);
+  let b=52+h*62+(gx+gy)*210+(hs(px>>1,py>>1,9)-.5)*10;
+  const t=(h*6)%1;if(t<.1)b-=34;else if(t>.9)b+=10;
+  const edge=(m[cy-1]&&m[cy-1][cx]!=5&&yy<3)||(m[cy+1]&&m[cy+1][cx]!=5&&yy>CS-4)||(m[cy][cx-1]!==undefined&&m[cy][cx-1]!=5&&xx<3)||(m[cy][cx+1]!==undefined&&m[cy][cx+1]!=5&&xx>CS-4);
+  if(edge)b-=26;b=Math.max(8,Math.min(235,b))|0;const o=(py*IW+px)*4;d[o]=d[o+1]=d[o+2]=b;d[o+3]=255}});
+ q.putImageData(id,0,0);
+ hc.forEach(([cx,cy])=>{if(hs(cx,cy,55)<.55){const X=cx*CS+CS/2,Y=cy*CS+CS/2;q.fillStyle='rgba(235,235,235,.55)';q.beginPath();q.moveTo(X,Y-9);q.lineTo(X+9,Y+7);q.lineTo(X-9,Y+7);q.closePath();q.fill();q.strokeStyle='rgba(0,0,0,.45)';q.beginPath();q.moveTo(X,Y-9);q.lineTo(X+9,Y+7);q.stroke()}})}
+function bldPass(q){
+ const cid=m.map(r=>r.map(()=>-1));let nc=0;const B=(a,b)=>m[b]&&m[b][a]==2;
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(m[y][x]==2&&cid[y][x]<0){const st=[[x,y]];cid[y][x]=nc;while(st.length){const[a,b]=st.pop();[[1,0],[-1,0],[0,1],[0,-1]].forEach(([i,j])=>{if(B(a+i,b+j)&&cid[b+j][a+i]<0){cid[b+j][a+i]=nc;st.push([a+i,b+j])}});}nc++}
+ const cp=[...Array(nc)].map((_,i)=>({h:7+hs(i,3,2)*9,br:150+hs(i,4,7)*45,sy:hs(i,5,9)<.35?1:hs(i,5,9)<.6?2:0}));
+ const cells=[];for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(m[y][x]==2)cells.push([x,y,cp[cid[y][x]]]);
+ cells.forEach(([x,y])=>{q.fillStyle='rgb(46,46,46)';q.fillRect(x*CS,y*CS,CS,CS)});
+ cells.forEach(([x,y,c])=>{q.fillStyle='rgba(0,0,0,.55)';q.fillRect(x*CS+c.h*.8,y*CS+c.h*.95,CS,CS)});
+ cells.forEach(([x,y,c])=>{const X=x*CS,Y=y*CS,o=c.h*.55;q.fillStyle='rgb(88,88,88)';q.fillRect(X,Y,CS,CS);
+  if(!B(x,y+1))for(let i=0;i<4;i++){q.fillStyle=hs(x*4+i,y,11)<.7?'rgba(235,235,235,.85)':'rgba(25,25,25,.9)';q.fillRect(X+3+i*9,Y+CS-o+1,5,Math.max(2,o-3))}
+  if(!B(x+1,y))for(let i=0;i<4;i++){q.fillStyle=hs(x,y*4+i,12)<.7?'rgba(235,235,235,.85)':'rgba(25,25,25,.9)';q.fillRect(X+CS-o+1,Y+3+i*9,Math.max(2,o-3),5)}});
+ cells.forEach(([x,y,c])=>{const o=c.h*.55,X=x*CS-o,Y=y*CS-o,v=(c.br+(hs(x,y,13)-.5)*14)|0;
+  q.fillStyle='rgb('+v+','+v+','+v+')';q.fillRect(X,Y,CS,CS);
+  if(c.sy==1){const d=(v-40)|0;q.fillStyle='rgb('+d+','+d+','+d+')';q.fillRect(X,Y+CS/2,CS,CS/2);q.strokeStyle='rgba(15,15,15,.8)';q.lineWidth=2;q.beginPath();q.moveTo(X,Y+CS/2);q.lineTo(X+CS,Y+CS/2);q.stroke();q.lineWidth=1;q.strokeStyle='rgba(0,0,0,.28)';q.beginPath();for(let i=5;i<CS;i+=6){q.moveTo(X,Y+i);q.lineTo(X+CS,Y+i)}q.stroke()}
+  else if(c.sy==2){q.strokeStyle='rgba(15,15,15,.7)';q.lineWidth=2;q.strokeRect(X+9,Y+9,CS-18,CS-18);q.lineWidth=1;q.fillStyle='rgba(25,25,25,.75)';q.fillRect(X+11,Y+11,CS-22,CS-22)}
+  else{const r=hs(x,y,14);if(r<.5){q.fillStyle='rgba(30,30,30,.55)';q.fillRect(X+6+hs(x,y,15)*14,Y+7,12,9);q.fillStyle='rgba(250,250,250,.7)';q.fillRect(X+6+hs(x,y,15)*14,Y+7,12,3)}else if(r<.8){q.fillStyle='rgba(25,25,25,.65)';q.fillRect(X+10,Y+14,18,12);q.strokeStyle='rgba(255,255,255,.5)';q.strokeRect(X+10,Y+14,18,12)}else{q.fillStyle='rgba(30,30,30,.5)';q.beginPath();q.arc(X+CS/2,Y+CS/2,8,0,6.3);q.fill();q.strokeStyle='rgba(240,240,240,.6)';q.stroke()}}
+  q.strokeStyle='rgba(0,0,0,.25)';if(B(x+1,y)){q.beginPath();q.moveTo(X+CS,Y);q.lineTo(X+CS,Y+CS);q.stroke()}if(B(x,y+1)){q.beginPath();q.moveTo(X,Y+CS);q.lineTo(X+CS,Y+CS);q.stroke()}
+  q.strokeStyle='rgba(252,252,252,.95)';q.lineWidth=2;q.beginPath();
+  if(!B(x,y-1)){q.moveTo(X,Y+1);q.lineTo(X+CS,Y+1)}if(!B(x,y+1)){q.moveTo(X,Y+CS-1);q.lineTo(X+CS,Y+CS-1)}if(!B(x-1,y)){q.moveTo(X+1,Y);q.lineTo(X+1,Y+CS)}if(!B(x+1,y)){q.moveTo(X+CS-1,Y);q.lineTo(X+CS-1,Y+CS)}
+  q.stroke();q.lineWidth=1})}
+
+})();
+
+/* ===== v9: 가장자리 카메라 · 근접전투(CQB) 임무 ===== */
+(function(){
+const CQ={spc:.78,inf:.62,snp:.45,rec:.5,hvy:.4};
+function showEv(x,o,d){ev={t:20,def:d,o,cq:1};const el=$('ev');el.hidden=false;el.innerHTML='<p>'+x+'</p>';
+ o.forEach((op,i)=>{const b=document.createElement('button');b.textContent=op[0];b.onclick=()=>pick(i);el.appendChild(b)});
+ const bar=document.createElement('div');bar.id='tb';el.appendChild(bar);tts(x);
+ const l=document.createElement('div');l.className='f';l.textContent=x;$('log').appendChild(l);$('log').scrollTop=1e9}
+const pc=(u,b)=>{let p=(CQ[u.t]||.5)+b;if(u.hp<u.mhp*.4)p-=.15;if(u.mode=='stealth')p+=.08;if(u.mode=='assault')p+=.04;return Math.max(.1,Math.min(.92,p))};
+function hurt(u,a,b){if(u.hp<=0)return;u.hp-=u.mhp*R(a,b)*(G.ed||1);if(u.hp<=0){G.loss++;say('',u.cs+' 교신 두절. 건물 내 전멸 추정.','r')}}
+const noise=(u,r)=>E.forEach(e=>{if(e.hp>0&&e.t!='aa'&&D(e,u)<r)alertE(e,u)});
+const reveal=u=>E.forEach(e=>{if(e.hp>0&&D(e,u)<9){e.seen=G.t;e.lx=e.x;e.ly=e.y}});
+const done=f=>()=>{G.cqm=null;f()};
+function scenA(u,civ){
+ return['건물 진입 — '+u.cs+': '+loc(u)+' 건물 안에서 적 잠복 정황. '+(civ?'사람 기척이 다수, 민간인 가능성 있음. ':'')+'소탕 방식을 지시하라.',[
+ ['정밀 소탕(CQB)',done(()=>{if(rnd()<pc(u,0)){hurt(u,.03,.12);u.am=100;reveal(u);say(u.cs,'방별 소탕 완료. 적 제압, 내부 정보와 탄약 확보.','h')}else{hurt(u,.25,.45);noise(u,5);say(u.cs,'진입 중 매복 피격! 부상자 발생!','r')}})],
+ ['수류탄 후 진입',done(()=>{noise(u,6);if(rnd()<.8){reveal(u);say(u.cs,'수류탄 투척 후 진입, 적 제압.','h')}else{hurt(u,.15,.3);say(u.cs,'적이 살아있었다! 피해 발생!','r')}if(civ&&rnd()<.7){G.civ++;say('지휘부','건물 내 민간인 피해 보고.','r')}})],
+ ['진입 보류',done(()=>{if(rnd()<.15){hurt(u,.05,.12);say(u.cs,'철수 중 건물에서 사격! 경미한 피해.','r')}else say(u.cs,'진입 보류, 외곽 경계로 전환.')})]],2]}
+function scenB(u){
+ const sn=U.some(f=>f.hp>0&&!f.inb&&f.t=='snp'&&D(f,u)<12);
+ return['인질 상황 — '+u.cs+': '+loc(u)+' 건물 내 인질과 무장 인원 확인! 구출 방식을 지시하라.'+(sn?' (인근 저격 지원 가능)':''),[
+ ['돌입 구출',done(()=>win(u,pc(u,-.08)))],
+ [sn?'저격 지원 후 돌입':'지원 없이 돌입',done(()=>win(u,pc(u,sn?.12:-.14)))],
+ ['접근 보류',done(()=>say(u.cs,'인질 구출 보류, 외곽 감시로 전환.'))]],2]}
+function win(u,p){if(rnd()<p){hurt(u,.02,.1);const k=P(['air','a10','ah','ar','md']);G[k]=(G[k]||0)+1;reveal(u);say(u.cs,'인질 구출 성공! 협조자가 정보를 제공했다. 지원 자산 확보.','h')}else{hurt(u,.3,.5);noise(u,6);if(rnd()<.5){G.civ++;say('지휘부','인질 사망 보고, 민간 피해 누적.','r')}say(u.cs,'돌입 실패! 인질 상황 악화!','r')}}
+function startCQB(u,x,y){const s=rnd()<.65?scenA(u,rnd()<.4):scenB(u);G.cqm={x,y};showEv(s[0],s[1],s[2])}
+window.__cqb=u=>{const x=Math.round(u.x),y=Math.round(u.y);startCQB(u,x,y)};
+const _u9=upd;
+upd=function(dt){_u9(dt);if(!G||!G.run||G.over||G.tw||ev)return;G.cqc=(G.cqc||0)-dt;
+ U.forEach(u=>{if(ev||u.hp<=0||u.inb||u.t=='arm')return;const x=Math.round(u.x),y=Math.round(u.y),inB=m[y]&&m[y][x]==2,k=G.sector+':'+x+','+y;
+  if(!inB){u.bk=null;return}if(u.bk==k)return;u.bk=k;G.cq=G.cq||{};if(G.cq[k]||G.cqc>0)return;
+  if(rnd()<.1){G.cq[k]=1;G.cqc=45;startCQB(u,x,y)}})};
+const _fx=window.drawFX;
+window.drawFX=function(){if(_fx)_fx();
+ const w=W*CS,h=H*CS,f=CS*1.3;let gr;
+ [[0,0,0,f,0,0,w,f],[0,h,0,h-f,0,h-f,w,f],[0,0,f,0,0,0,f,h],[w,0,w-f,0,w-f,0,f,h]].forEach(([x0,y0,x1,y1,rx,ry,rw,rh])=>{gr=g.createLinearGradient(x0,y0,x1,y1);gr.addColorStop(0,'rgba(0,0,0,.75)');gr.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=gr;g.fillRect(rx,ry,rw,rh)});
+ if(G.cqm&&ev&&ev.cq){const X=(G.cqm.x+.5)*CS,Y=(G.cqm.y+.5)*CS,r=CS*(.75+Math.sin(T*6)*.06);g.strokeStyle='#ffd24a';g.lineWidth=3;
+  [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a,b])=>{g.beginPath();g.moveTo(X+a*r,Y+b*(r-10));g.lineTo(X+a*r,Y+b*r);g.lineTo(X+a*(r-10),Y+b*r);g.stroke()});g.lineWidth=1;
+  g.fillStyle='#ffd24a';g.font='bold 16px monospace';g.textAlign='center';g.textBaseline='middle';g.fillText('CQB',X,Y-r-12)}};
+})();
+init();requestAnimationFrame(loop);
+</script></body></html>
